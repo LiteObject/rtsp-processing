@@ -192,7 +192,13 @@ async def discover_all_chromecasts_async():
     return {cast.cast_info.host: cast for cast in chromecasts}
 
 
-async def send_message_to_google_hub_async(message: str, device_ip: str, volume: float = 1.0, port: int = 8009, friendly_name: str = "Google Hub Device") -> bool:
+async def send_message_to_google_hub_async(
+        message: str,
+        device_ip: str,
+        volume: float = 1.0,
+        speech_rate: float = 1.5,
+        port: int = 8009,
+        friendly_name: str = "Google Hub Device") -> bool:
     """
     Sends a text-to-speech message directly to a Google Hub or compatible Chromecast device.
     Uses direct connection approach for better reliability.
@@ -202,7 +208,8 @@ async def send_message_to_google_hub_async(message: str, device_ip: str, volume:
         device_ip (str): The IP address of the target Google device.
         volume (float): Volume level (0.0 to 1.0). Default is 1.0.
         port (int): Port number for the Chromecast device. Default is 8009.
-        friendly_name (str): Friendly name for the device (for logging). Default is "Google Hub Device".
+        friendly_name (str): Friendly name for the device (for logging). 
+        Default is "Google Hub Device".
 
     Returns:
         bool: True if message was broadcast successfully, False otherwise.
@@ -259,7 +266,7 @@ async def send_message_to_google_hub_async(message: str, device_ip: str, volume:
         mc = chromecast.media_controller
 
         # Use better TTS URL with improved parameters
-        tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&q={urllib.parse.quote(message)}&tl=en&client=tw-ob&ttsspeed=0.24&total=1&idx=0"
+        tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&q={urllib.parse.quote(message)}&tl=en&client=tw-ob&ttsspeed={speech_rate}&total=1&idx=0"
 
         logging.info("Broadcasting message: '%s'", message)
         mc.play_media(tts_url, 'audio/mpeg')
@@ -288,37 +295,13 @@ async def send_message_to_google_hub_async(message: str, device_ip: str, volume:
             await async_zconf.async_close()
 
 
-def discover_all_chromecasts():
-    """
-    Synchronous wrapper for discover_all_chromecasts_async.
-    Use this when calling from non-async code.
-    """
-    try:
-        # Check if we're already in an event loop
-        loop = asyncio.get_running_loop()
-        # If we are, we need to run in a thread to avoid "asyncio.run() cannot be called from a running event loop"
-        import concurrent.futures
-
-        def run_async():
-            # Create a new event loop for this thread
-            new_loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(new_loop)
-            try:
-                return new_loop.run_until_complete(discover_all_chromecasts_async())
-            finally:
-                new_loop.close()
-
-        # Run in a separate thread
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future = executor.submit(run_async)
-            return future.result(timeout=30)  # 30 second timeout
-
-    except RuntimeError:
-        # No event loop running, safe to use asyncio.run()
-        return asyncio.run(discover_all_chromecasts_async())
-
-
-def send_message_to_google_hub(message: str, device_ip: str, volume: float = 1.0, port: int = 8009, friendly_name: str = "Google Hub Device") -> bool:
+def send_message_to_google_hub(
+        message: str,
+        device_ip: str,
+        volume: float = 1.0,
+        speech_rate: float = 1.5,
+        port: int = 8009,
+        friendly_name: str = "Google Hub Device") -> bool:
     """
     Synchronous wrapper for send_message_to_google_hub_async.
     Use this when calling from non-async code.
@@ -335,7 +318,7 @@ def send_message_to_google_hub(message: str, device_ip: str, volume: float = 1.0
             new_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(new_loop)
             try:
-                return new_loop.run_until_complete(send_message_to_google_hub_async(message, device_ip, volume, port, friendly_name))
+                return new_loop.run_until_complete(send_message_to_google_hub_async(message, device_ip, volume, speech_rate, port, friendly_name))
             finally:
                 new_loop.close()
 
@@ -346,7 +329,7 @@ def send_message_to_google_hub(message: str, device_ip: str, volume: float = 1.0
 
     except RuntimeError:
         # No event loop running, safe to use asyncio.run()
-        return asyncio.run(send_message_to_google_hub_async(message, device_ip, volume, port, friendly_name))
+        return asyncio.run(send_message_to_google_hub_async(message, device_ip, volume, speech_rate, port, friendly_name))
 
 
 def main() -> None:
@@ -364,12 +347,13 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s - %(levelname)s - %(message)s')
 
-    # First, discover all available devices (optional)
-    discover_all_chromecasts()
-
     # Then try to send message using direct broadcast
     success = send_message_to_google_hub(
-        "Hello World", "192.168.7.38", friendly_name="Kitchen display"
+        "Hello Vanessa! How are you today?",
+        "192.168.7.38",
+        volume=1,
+        speech_rate=2,
+        friendly_name="Kitchen display"
     )
 
     if success:
@@ -387,12 +371,13 @@ async def main_async() -> None:
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s - %(levelname)s - %(message)s')
 
-    # First, discover all available devices (optional)
-    # await discover_all_chromecasts_async()
-
     # Then try to send message using direct broadcast
     success = await send_message_to_google_hub_async(
-        "Hello World", "192.168.7.38", friendly_name="Kitchen display"
+        "Hello Vanessa! How are you today?",
+        "192.168.7.38",
+        volume=.75,
+        speech_rate=2,
+        friendly_name="Kitchen display"
     )
 
     if success:
@@ -402,4 +387,8 @@ async def main_async() -> None:
 
 
 if __name__ == "__main__":
+    start_time = time.time()
     main()
+    end_time = time.time()
+    execution_time = end_time - start_time
+    print(f"Total execution time: {execution_time:.2f} seconds")
