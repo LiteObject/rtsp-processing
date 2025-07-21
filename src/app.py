@@ -19,6 +19,50 @@ from .health_checks import run_health_checks
 from .image_capture import capture_frame_from_rtsp
 from .services import AsyncRTSPProcessingService
 
+
+def print_config_summary():
+    """Print a clean, simple configuration summary."""
+    print("\n" + "="*60)
+    print("  🔒 RTSP Security Monitor - Configuration")
+    print("="*60)
+
+    # Display configuration values with nice formatting
+    print(
+        f"  RTSP URL           : {mask_url(Config.RTSP_URL) if Config.RTSP_URL else 'Not Set'}")
+    print(f"  Google Device IP   : {Config.GOOGLE_DEVICE_IP or 'Not Set'}")
+    print(f"  LLM Provider       : {Config.DEFAULT_LLM_PROVIDER}")
+    print(
+        f"  OpenAI API Key     : {mask_key(Config.OPENAI_API_KEY) if Config.OPENAI_API_KEY else 'Not Set'}")
+    print(f"  Capture Interval   : {Config.CAPTURE_INTERVAL} seconds")
+    print(f"  LLM Timeout        : {Config.LLM_TIMEOUT} seconds")
+    print(f"  Max Images         : {Config.MAX_IMAGES} images")
+
+    # Format broadcast volume with percentage
+    volume_percent = int(Config.BROADCAST_VOLUME * 100)
+    print(
+        f"  Broadcast Volume   : {Config.BROADCAST_VOLUME} ({volume_percent}%)")
+
+    print("="*60 + "\n")
+
+
+def mask_url(url):
+    """Mask sensitive parts of URL."""
+    if url and '@' in url:
+        parts = url.split('@')
+        if ':' in parts[0]:
+            masked = parts[0].split(':')
+            if len(masked) >= 3:  # protocol://user:pass
+                return f"{masked[0]}://{masked[1].split('//')[1]}:***@{parts[1]}"
+    return url[:25] + "..." if url and len(url) > 25 else url
+
+
+def mask_key(key):
+    """Mask API key."""
+    if key and key != 'Not Set' and len(key) > 10:
+        return key[:12] + "..."
+    return key
+
+
 # Ensure logs directory exists first
 os.makedirs(Config.LOG_DIR, exist_ok=True)
 
@@ -149,6 +193,9 @@ async def main_async_with_shutdown(shutdown_event: threading.Event) -> None:
 def main() -> None:
     """Main entry point with UI option."""
 
+    # Show configuration at startup
+    print_config_summary()
+
     parser = argparse.ArgumentParser(description='RTSP Processing System')
     parser.add_argument('--ui', action='store_true',
                         help='Launch with Streamlit GUI only (no background processing)')
@@ -199,11 +246,15 @@ def main() -> None:
             # Ensure graceful shutdown of background thread
             logging.info("Waiting for background processing to complete...")
             if background_thread.is_alive():
-                # Give the background thread a reasonable time to finish
+                # Give the background thread a reasonable time to finish gracefully
                 background_thread.join(timeout=10.0)
                 if background_thread.is_alive():
                     logging.warning(
-                        "Background thread did not shut down within timeout")
+                        "Background thread did not shut down within timeout. This may indicate a stuck operation.")
+                else:
+                    logging.info("Background thread has shut down gracefully.")
+            else:
+                logging.info("Background thread was already stopped.")
 
     elif args.ui:
         # UI only (original behavior)
