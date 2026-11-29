@@ -4,13 +4,16 @@ google_broadcast.py
 Broadcasts a text-to-speech message to a Google Hub or compatible Chromecast device.
 """
 
+from typing import Optional
 import asyncio
 import logging
+import os
 import time
 import urllib.parse
 from typing import Set, Union
 from uuid import uuid4
 
+from dotenv import load_dotenv
 import pychromecast
 from zeroconf.asyncio import AsyncZeroconf
 from pychromecast.discovery import CastBrowser, SimpleCastListener
@@ -194,7 +197,7 @@ async def discover_all_chromecasts_async():
 
 async def send_message_to_google_hub_async(
         message: str,
-        device_ip: str,
+        target_device_ip: str,
         volume: float = 1.0,
         speech_rate: float = 1.5,
         port: int = 8009,
@@ -205,7 +208,7 @@ async def send_message_to_google_hub_async(
 
     Args:
         message (str): The message to broadcast as speech.
-        device_ip (str): The IP address of the target Google device.
+        target_device_ip (str): The IP address of the target Google device.
         volume (float): Volume level (0.0 to 1.0). Default is 1.0.
         port (int): Port number for the Chromecast device. Default is 8009.
         friendly_name (str): Friendly name for the device (for logging). 
@@ -219,7 +222,7 @@ async def send_message_to_google_hub_async(
         logging.error("Invalid message provided")
         return False
 
-    if not isinstance(device_ip, str) or not device_ip.strip():
+    if not isinstance(target_device_ip, str) or not target_device_ip.strip():
         logging.error("Invalid device IP provided")
         return False
 
@@ -228,7 +231,7 @@ async def send_message_to_google_hub_async(
         return False
 
     logging.info("Broadcasting directly to %s (%s)...",
-                 friendly_name, device_ip)
+                 friendly_name, target_device_ip)
 
     # Create a new async zeroconf instance for the broadcast
     async_zconf = AsyncZeroconf()
@@ -237,13 +240,13 @@ async def send_message_to_google_hub_async(
     try:
         # Create CastInfo for the known device
         services: Set[Union[HostServiceInfo, MDNSServiceInfo]] = {
-            HostServiceInfo(device_ip, port)}
+            HostServiceInfo(target_device_ip, port)}
         cast_info = CastInfo(
             services=services,
             uuid=uuid4(),  # Generate a temporary UUID
             model_name="Unknown",
             friendly_name=friendly_name,
-            host=device_ip,
+            host=target_device_ip,
             port=port,
             cast_type=None,
             manufacturer=None
@@ -251,7 +254,7 @@ async def send_message_to_google_hub_async(
 
         # Connect to the Chromecast device
         logging.info("Connecting to %s (%s:%d)...",
-                     friendly_name, device_ip, port)
+                     friendly_name, target_device_ip, port)
         chromecast = pychromecast.Chromecast(
             cast_info, zconf=async_zconf.zeroconf)
 
@@ -297,7 +300,7 @@ async def send_message_to_google_hub_async(
 
 def send_message_to_google_hub(
         message: str,
-        device_ip: str,
+        target_device_ip: str,
         volume: float = 1.0,
         speech_rate: float = 1.5,
         port: int = 8009,
@@ -318,7 +321,7 @@ def send_message_to_google_hub(
             new_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(new_loop)
             try:
-                return new_loop.run_until_complete(send_message_to_google_hub_async(message, device_ip, volume, speech_rate, port, friendly_name))
+                return new_loop.run_until_complete(send_message_to_google_hub_async(message, target_device_ip, volume, speech_rate, port, friendly_name))
             finally:
                 new_loop.close()
 
@@ -329,31 +332,44 @@ def send_message_to_google_hub(
 
     except RuntimeError:
         # No event loop running, safe to use asyncio.run()
-        return asyncio.run(send_message_to_google_hub_async(message, device_ip, volume, speech_rate, port, friendly_name))
+        return asyncio.run(send_message_to_google_hub_async(message, target_device_ip, volume, speech_rate, port, friendly_name))
 
 
-def main() -> None:
+def main(main_device_ip: Optional[str] = None,
+         volume: Optional[float] = None,
+         speech_rate: Optional[float] = None,
+         friendly_name: Optional[str] = None,
+         message: Optional[str] = None) -> None:
     """
-    Example usage and testing of google_broadcast functionality.
-
-    Demonstrates how to:
-    1. Discover all available Chromecast devices on the network
-    2. Send a text-to-speech message to a specific device by IP address
-
-    This function serves as both documentation and a testing entry point
-    for the module's core functionality.
+    Example usage and testing of google_broadcast functionality with full parameter support.
     """
-    # Setup logging to see debug messages
+    # Setup logging
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s - %(levelname)s - %(message)s')
 
-    # Then try to send message using direct broadcast
+    # Load environment variables
+    load_dotenv()
+
+    # Use parameters or fall back to .env or defaults
+    resolved_device_ip = main_device_ip or os.getenv(
+        'GOOGLE_DEVICE_IP', '192.168.7.38')
+    volume = volume or float(os.getenv('GOOGLE_DEVICE_VOLUME', '1.0'))
+    speech_rate = speech_rate or float(os.getenv('GOOGLE_SPEECH_RATE', '2.0'))
+    friendly_name = friendly_name or os.getenv(
+        'GOOGLE_DEVICE_NAME', 'Kitchen display')
+    message = message or os.getenv(
+        'GOOGLE_TEST_MESSAGE', 'Hello! This is a test message.')
+
+    logging.info("Broadcasting to %s (%s)", resolved_device_ip, friendly_name)
+    logging.info("Settings - Volume: %s, Speech rate: %sx",
+                 volume, speech_rate)
+
     success = send_message_to_google_hub(
-        "Hello Vanessa! How are you today?",
-        "192.168.7.38",
-        volume=1,
-        speech_rate=2,
-        friendly_name="Kitchen display"
+        message,
+        resolved_device_ip,
+        volume=volume,
+        speech_rate=speech_rate,
+        friendly_name=friendly_name
     )
 
     if success:
@@ -362,22 +378,43 @@ def main() -> None:
         logging.error("Broadcast failed!")
 
 
-async def main_async() -> None:
+async def main_async(
+        main_device_ip: Optional[str] = None,
+        volume: Optional[float] = None,
+        speech_rate: Optional[float] = None,
+        friendly_name: Optional[str] = None,
+        message: Optional[str] = None) -> None:
     """
     Async example usage and testing of google_broadcast functionality.
     Use this when calling from async contexts.
     """
-    # Setup logging to see debug messages
+    # Setup logging
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s - %(levelname)s - %(message)s')
 
-    # Then try to send message using direct broadcast
+    # Load environment variables
+    load_dotenv()
+
+    # Use parameters or fall back to .env or defaults
+    resolved_device_ip = main_device_ip or os.getenv(
+        'GOOGLE_DEVICE_IP', '192.168.7.38')
+    volume = volume or float(os.getenv('GOOGLE_DEVICE_VOLUME', '1.0'))
+    speech_rate = speech_rate or float(os.getenv('GOOGLE_SPEECH_RATE', '2.0'))
+    friendly_name = friendly_name or os.getenv(
+        'GOOGLE_DEVICE_NAME', 'Kitchen display')
+    message = message or os.getenv(
+        'GOOGLE_TEST_MESSAGE', 'Hello! This is a test message.')
+
+    logging.info("Broadcasting to %s (%s)", resolved_device_ip, friendly_name)
+    logging.info("Settings - Volume: %s, Speech rate: %sx",
+                 volume, speech_rate)
+
     success = await send_message_to_google_hub_async(
-        "Hello Vanessa! How are you today?",
-        "192.168.7.38",
-        volume=.75,
-        speech_rate=2,
-        friendly_name="Kitchen display"
+        message,
+        resolved_device_ip,
+        volume=volume,
+        speech_rate=speech_rate,
+        friendly_name=friendly_name
     )
 
     if success:
@@ -387,8 +424,41 @@ async def main_async() -> None:
 
 
 if __name__ == "__main__":
+
+    # Basic - uses .env
+    # python src\google_broadcast.py
+
+    # Override IP only
+    # python src\google_broadcast.py --ip 192.168.7.100
+
+    # Override multiple settings
+    # python src\google_broadcast.py --ip 192.168.7.100 --volume 0.8 --speed 2.5
+
+    # Custom message
+    # python src\google_broadcast.py --message "Alert: Motion detected!"
+
+    # Positional IP (backward compatible)
+    # python src\google_broadcast.py 192.168.7.100
+
+    import argparse
+    parser = argparse.ArgumentParser(description='Google Cast TTS Broadcaster')
+    parser.add_argument('--ip', help='Google device IP address')
+    parser.add_argument('--volume', type=float, help='Volume (0.0-1.0)')
+    parser.add_argument('--speed', type=float, help='Speech rate multiplier')
+    parser.add_argument('--name', help='Device friendly name')
+    parser.add_argument('--message', help='Message to broadcast')
+
+    # Support positional IP argument for backward compatibility
+    parser.add_argument('device_ip', nargs='?',
+                        help='Google device IP (positional)')
+
+    args = parser.parse_args()
+
+    # Use --ip flag or positional argument
+    device_ip = args.ip or args.device_ip
+
     start_time = time.time()
-    main()
+    # main(device_ip, args.volume, args.speed, args.name, args.message)
     end_time = time.time()
-    execution_time = end_time - start_time
-    print(f"Total execution time: {execution_time:.2f} seconds")
+
+    print(f"Total execution time: {end_time - start_time:.2f} seconds")

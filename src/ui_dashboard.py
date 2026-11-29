@@ -23,6 +23,284 @@ except ImportError:
     from src.event_broadcaster import broadcaster
 
 
+def apply_custom_css():
+    """Apply X.AI-inspired modern CSS styling."""
+    st.markdown("""
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    
+    /* Global font and body styling */
+    html, body, [class*="css"] {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+        background-color: #fafafa !important;
+        color: #111827 !important;
+    }
+    
+    /* Main container styling */
+    .main .block-container {
+        padding-top: 2rem;
+        padding-bottom: 2rem;
+        max-width: 1200px;
+    }
+    
+    /* Clean metric cards */
+    .metric-card {
+        background: white;
+        padding: 1.5rem;
+        border-radius: 8px;
+        color: #111827;
+        text-align: center;
+        margin: 0.75rem 0;
+        border: 1px solid #e5e7eb;
+        transition: all 0.2s ease;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+    
+    .metric-card:hover {
+        border-color: #d1d5db;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    
+    .metric-value {
+        font-size: 2.5rem;
+        font-weight: 700;
+        margin: 0;
+        color: #111827;
+        line-height: 1.2;
+    }
+    
+    .metric-label {
+        font-size: 0.875rem;
+        color: #6b7280;
+        margin: 0.5rem 0 0 0;
+        font-weight: 500;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+    
+    /* Clean status indicators */
+    .status-card {
+        background: white;
+        padding: 1rem 1.5rem;
+        border-radius: 8px;
+        margin: 0.75rem 0;
+        border: 1px solid #e5e7eb;
+        transition: all 0.2s ease;
+        position: relative;
+    }
+    
+    .status-card:hover {
+        border-color: #d1d5db;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+    
+    .status-active {
+        border-left: 4px solid #10b981;
+        background: #f0fdf4;
+    }
+    
+    .status-warning {
+        border-left: 4px solid #f59e0b;
+        background: #fffbeb;
+    }
+    
+    .status-error {
+        border-left: 4px solid #ef4444;
+        background: #fef2f2;
+    }
+    
+    .status-card h4 {
+        margin: 0 0 0.25rem 0;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: #111827;
+    }
+    
+    .status-card p {
+        margin: 0;
+        font-size: 0.75rem;
+        color: #6b7280;
+        font-weight: 400;
+    }
+    
+    /* Modern event cards */
+    .event-card {
+        background: white;
+        padding: 1rem;
+        border-radius: 8px;
+        margin: 0.5rem 0;
+        border: 1px solid #e5e7eb;
+        transition: all 0.2s ease;
+        font-size: 0.875rem;
+    }
+    
+    .event-card:hover {
+        border-color: #d1d5db;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+    
+    .event-detection { border-left: 4px solid #10b981; }
+    .event-notification { border-left: 4px solid #3b82f6; }
+    .event-image { border-left: 4px solid #f59e0b; }
+    .event-analysis { border-left: 4px solid #8b5cf6; }
+    
+    .event-card strong {
+        color: #111827;
+        font-weight: 600;
+    }
+    
+    .event-card small {
+        color: #6b7280;
+        font-size: 0.75rem;
+    }
+    
+    .event-card em {
+        color: #6b7280;
+        font-style: normal;
+        font-size: 0.8rem;
+    }
+    
+    /* Clean header */
+    .main-header {
+        background: white;
+        padding: 2rem;
+        border-radius: 8px;
+        color: #111827;
+        text-align: center;
+        margin-bottom: 2rem;
+        border: 1px solid #e5e7eb;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+    
+    .main-header h1 {
+        margin: 0 0 0.5rem 0;
+        font-size: 2rem;
+        font-weight: 700;
+        color: #111827;
+        letter-spacing: -0.025em;
+    }
+    
+    .main-header p {
+        margin: 0;
+        color: #6b7280;
+        font-size: 1rem;
+        font-weight: 400;
+    }
+    
+    /* Clean buttons */
+    .stButton > button {
+        background: white !important;
+        border: 1px solid #d1d5db !important;
+        border-radius: 6px !important;
+        padding: 0.5rem 1rem !important;
+        font-weight: 500 !important;
+        color: #374151 !important;
+        transition: all 0.2s ease !important;
+        font-size: 0.875rem !important;
+        font-family: 'Inter', sans-serif !important;
+    }
+    
+    .stButton > button:hover {
+        background: #f9fafb !important;
+        border-color: #9ca3af !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1) !important;
+    }
+    
+    .stButton > button:focus {
+        outline: 2px solid #3b82f6 !important;
+        outline-offset: 2px !important;
+    }
+    
+    /* Auto-refresh indicator */
+    .refresh-indicator {
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        background: #111827;
+        color: white;
+        padding: 0.5rem 0.75rem;
+        border-radius: 6px;
+        font-size: 0.75rem;
+        font-weight: 500;
+        z-index: 1000;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        border: 1px solid #374151;
+    }
+    
+    /* Headers and text styling */
+    h1, h2, h3, h4, h5, h6 {
+        color: #111827 !important;
+        font-weight: 600 !important;
+        letter-spacing: -0.025em !important;
+    }
+    
+    /* Success/info/warning styling */
+    .stSuccess, .stInfo, .stWarning {
+        border-radius: 6px !important;
+        border: 1px solid !important;
+    }
+    
+    .stSuccess {
+        background: #f0fdf4 !important;
+        border-color: #bbf7d0 !important;
+        color: #166534 !important;
+    }
+    
+    .stInfo {
+        background: #eff6ff !important;
+        border-color: #bfdbfe !important;
+        color: #1e40af !important;
+    }
+    
+    .stWarning {
+        background: #fffbeb !important;
+        border-color: #fed7aa !important;
+        color: #9a3412 !important;
+    }
+    
+    /* Clean dividers */
+    hr {
+        border: none !important;
+        height: 1px !important;
+        background: #e5e7eb !important;
+        margin: 2rem 0 !important;
+    }
+    
+    /* Image styling */
+    .stImage > div {
+        border-radius: 8px;
+        overflow: hidden;
+        border: 1px solid #e5e7eb;
+    }
+    
+    /* Caption styling */
+    .stImage figcaption, [data-testid="caption"] {
+        font-size: 0.75rem !important;
+        color: #6b7280 !important;
+        font-weight: 400 !important;
+        padding-top: 0.5rem !important;
+    }
+    
+    /* Clean checkboxes */
+    .stCheckbox label {
+        font-size: 0.875rem !important;
+        color: #374151 !important;
+        font-weight: 500 !important;
+    }
+    
+    /* Footer styling */
+    .footer-text {
+        text-align: center;
+        color: #9ca3af;
+        font-size: 0.875rem;
+        margin-top: 2rem;
+        padding: 1rem;
+        border-top: 1px solid #e5e7eb;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+
 @st.cache_data(ttl=1)  # Reduced cache time for more responsive updates
 def get_cached_events():
     """Get events with caching to improve performance."""
@@ -112,8 +390,10 @@ def check_background_service_status():
     return False
 
 
-def show_system_status():
-    """Show system status indicators."""
+def show_enhanced_system_status():
+    """Show enhanced system status indicators with better styling."""
+    st.markdown("### 🖥️ System Status")
+
     col1, col2, col3 = st.columns(3)
 
     with col1:
@@ -133,31 +413,65 @@ def show_system_status():
                 continue
 
         if recent_events:
-            st.success("🟢 Event System: Active")
+            st.markdown("""
+            <div class="status-card status-active">
+                <h4>🟢 Event System</h4>
+                <p>Active • {} recent events</p>
+            </div>
+            """.format(len(recent_events)), unsafe_allow_html=True)
         else:
-            st.warning("🟡 Event System: Idle")
+            st.markdown("""
+            <div class="status-card status-warning">
+                <h4>🟡 Event System</h4>
+                <p>Idle • No recent activity</p>
+            </div>
+            """, unsafe_allow_html=True)
 
     with col2:
         # Check background service
         background_active = check_background_service_status()
         if background_active:
-            st.success("🟢 Background Service: Running")
+            st.markdown("""
+            <div class="status-card status-active">
+                <h4>🟢 Background Service</h4>
+                <p>Running • Processing RTSP</p>
+            </div>
+            """, unsafe_allow_html=True)
         else:
-            st.error("🔴 Background Service: Not Detected")
+            st.markdown("""
+            <div class="status-card status-error">
+                <h4>🔴 Background Service</h4>
+                <p>Not Detected • <small>Run with --with-ui</small></p>
+            </div>
+            """, unsafe_allow_html=True)
 
     with col3:
         # Show last detection status
         detection_events = [e for e in events if e.get('type') == 'detection']
         if detection_events:
-            # Get the most recent, not first
             last_detection = detection_events[-1]
             status = last_detection.get('data', {}).get('status', 'unknown')
             if status in ['person_detected', 'person_confirmed']:
-                st.info("👤 Last Detection: Person")
+                st.markdown("""
+                <div class="status-card status-active">
+                    <h4>👤 Last Detection</h4>
+                    <p>Person Detected</p>
+                </div>
+                """, unsafe_allow_html=True)
             else:
-                st.info("👁️ Last Detection: No Person")
+                st.markdown("""
+                <div class="status-card status-warning">
+                    <h4>👁️ Last Detection</h4>
+                    <p>No Person</p>
+                </div>
+                """, unsafe_allow_html=True)
         else:
-            st.info("❓ Last Detection: Unknown")
+            st.markdown("""
+            <div class="status-card status-warning">
+                <h4>❓ Last Detection</h4>
+                <p>Unknown</p>
+            </div>
+            """, unsafe_allow_html=True)
 
 
 def format_event_for_display(event):
@@ -196,18 +510,151 @@ def format_event_for_display(event):
         return f"ℹ️ **{event_type.title()}** at {timestamp}"
 
 
+def show_enhanced_metrics(events):
+    """Show enhanced metrics with custom styling."""
+    st.markdown("### 📊 System Metrics")
+
+    detections = [e for e in events if e['type'] == 'detection']
+    images = [e for e in events if e['type'] == 'image']
+    person_confirmed = [e for e in detections if e['data'].get(
+        'status') == 'person_confirmed']
+    notifications = [e for e in events if e['type'] == 'notification']
+    successful_notifications = [
+        e for e in notifications if e['data'].get('success', False)]
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-value">{len(detections)}</div>
+            <div class="metric-label">🔍 Total Detections</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col2:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-value">{len(person_confirmed)}</div>
+            <div class="metric-label">👤 Persons Confirmed</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col3:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-value">{len(images)}</div>
+            <div class="metric-label">📸 Images Captured</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col4:
+        success_rate = (len(successful_notifications) /
+                        len(notifications) * 100) if notifications else 0
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-value">{success_rate:.0f}%</div>
+            <div class="metric-label">📢 Notification Success</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+
+def show_enhanced_events(events):
+    """Show events with enhanced styling."""
+    if not events:
+        st.info("🔄 Waiting for events... Start background processing to see activity.")
+        return
+
+    # Show recent events with enhanced styling
+    for event in events[-15:]:  # Show last 15 events
+        timestamp = format_datetime_friendly(event['timestamp'])
+        event_type = event['type']
+        data = event.get('data', {})
+
+        # Determine card style and content based on event type
+        if event_type == 'detection':
+            status = data.get('status', 'unknown')
+            method = data.get('method', 'Unknown')
+            if status in ['person_detected', 'person_confirmed']:
+                icon = "✅" if status == 'person_confirmed' else "👤"
+                st.markdown(f"""
+                <div class="event-card event-detection">
+                    <strong>{icon} Person Detection</strong><br>
+                    <small>Method: {method} • {timestamp}</small>
+                </div>
+                """, unsafe_allow_html=True)
+            else:
+                st.markdown(f"""
+                <div class="event-card">
+                    <strong>👁️ No Detection</strong><br>
+                    <small>Method: {method} • {timestamp}</small>
+                </div>
+                """, unsafe_allow_html=True)
+
+        elif event_type == 'image':
+            filepath = data.get('filepath', 'Unknown')
+            filename = os.path.basename(filepath) if filepath else 'Unknown'
+            st.markdown(f"""
+            <div class="event-card event-image">
+                <strong>📸 Image Captured</strong><br>
+                <small>{filename} • {timestamp}</small>
+            </div>
+            """, unsafe_allow_html=True)
+
+        elif event_type == 'notification':
+            success = data.get('success', False)
+            message = data.get('message', 'No message')
+            target = data.get('target', 'Unknown')
+            icon = "✅" if success else "❌"
+            st.markdown(f"""
+            <div class="event-card event-notification">
+                <strong>{icon} Notification</strong><br>
+                <small>To: {target} • {timestamp}</small><br>
+                <em>"{message[:50]}{'...' if len(message) > 50 else ''}"</em>
+            </div>
+            """, unsafe_allow_html=True)
+
+        elif event_type == 'analysis':
+            description = data.get('description', 'No description')
+            st.markdown(f"""
+            <div class="event-card event-analysis">
+                <strong>🧠 AI Analysis</strong><br>
+                <small>{timestamp}</small><br>
+                <em>"{description[:100]}{'...' if len(description) > 100 else ''}"</em>
+            </div>
+            """, unsafe_allow_html=True)
+
+
 def main():
-    """Main dashboard function."""
+    """Enhanced main dashboard function."""
     st.set_page_config(
-        page_title="RTSP Monitor",
+        page_title="🔒 RTSP Security Monitor",
         layout="wide",
-        initial_sidebar_state="collapsed"
+        initial_sidebar_state="collapsed",
+        page_icon="🔒"
     )
 
-    st.title("🎥 Real-time RTSP Processing Monitor")
+    # Apply custom CSS
+    apply_custom_css()
 
-    # Show system status
-    show_system_status()
+    # Enhanced header
+    st.markdown("""
+    <div class="main-header">
+        <h1>🔒 RTSP Security Monitor</h1>
+        <p>Real-time video processing with AI-powered person detection</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Auto-refresh indicator
+    if st.session_state.get('auto_refresh', True):
+        st.markdown("""
+        <div class="refresh-indicator">
+            🔄 Auto-refresh: ON
+        </div>
+        """, unsafe_allow_html=True)
+
+    # Enhanced system status
+    show_enhanced_system_status()
 
     st.markdown("---")  # Separator line
 
@@ -326,24 +773,10 @@ def main():
     # Get recent events
     events = get_cached_events()
 
-    # Metrics row
-    metrics_col1, metrics_col2, metrics_col3, metrics_col4 = st.columns(4)
+    # Enhanced metrics
+    show_enhanced_metrics(events)
 
-    detections = [e for e in events if e['type'] == 'detection']
-    images = [e for e in events if e['type'] == 'image']
-    person_confirmed = [e for e in detections if e['data'].get(
-        'status') == 'person_confirmed']
-
-    with metrics_col1:
-        st.metric("Total Detections", len(detections))
-    with metrics_col2:
-        st.metric("Images Captured", len(images))
-    with metrics_col3:
-        st.metric("Persons Confirmed", len(person_confirmed))
-    with metrics_col4:
-        last_activity = format_datetime_friendly(
-            events[-1]['timestamp']) if events else "None"
-        st.metric("Last Activity", last_activity)
+    st.markdown("---")
 
     # Main content area
     left_col, right_col = st.columns([2, 1])
@@ -386,41 +819,16 @@ def main():
 
     # Events and logs section
     with right_col:
-        st.subheader("📋 Live Events")
+        st.markdown("### 📋 Live Events")
+        show_enhanced_events(events)
 
-        # Recent events
-        if events:
-            event_container = st.container()
-            with event_container:
-                for event in events[-15:]:  # Show last 15 events
-                    formatted_event = format_event_for_display(event)
-
-                    # Use different styling based on event type
-                    if event['type'] == 'detection':
-                        status = event['data'].get('status', 'unknown')
-                        if status in ['person_detected', 'person_confirmed']:
-                            st.success(formatted_event)
-                        else:
-                            st.info(formatted_event)
-                    elif event['type'] == 'notification':
-                        success = event['data'].get('success', False)
-                        if success:
-                            st.success(formatted_event)
-                        else:
-                            st.error(formatted_event)
-                    elif event['type'] == 'image':
-                        st.info(formatted_event)
-                    elif event['type'] == 'analysis':
-                        st.info(formatted_event)
-                    else:
-                        st.text(formatted_event)
-        else:
-            if check_background_service_status():
-                st.info(
-                    "No events yet. Waiting for RTSP processing to generate events.")
-            else:
-                st.warning(
-                    "No events detected. Start background processing with: `python -m src.app --with-ui`")
+    # Footer
+    st.markdown("---")
+    st.markdown("""
+    <div class="footer-text">
+        🔒 RTSP Security Monitor • Real-time AI Processing • Last updated: {}
+    </div>
+    """.format(datetime.now().strftime("%I:%M:%S %p")), unsafe_allow_html=True)
 
 
 if __name__ == "__main__":

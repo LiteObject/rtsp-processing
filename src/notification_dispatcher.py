@@ -5,12 +5,14 @@ Cross-platform notification dispatcher for local speakers and Google Hub devices
 """
 
 import logging
-import platform
+import os
 import threading
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
+from typing import Optional
+from .tts_service import TTSService
 
 
 class NotificationTarget(Enum):
@@ -38,39 +40,8 @@ class LocalSpeakerProvider(NotificationProvider):
 
     def __init__(self):
         """Initialize the local speaker provider and TTS engine."""
-        self.engine = None
-        self._init_tts_engine()
-
-    def _init_tts_engine(self):
-        """Initialize the appropriate TTS engine for the current platform."""
-        try:
-            if platform.system() == "Windows":
-                import pyttsx3
-                self.engine = pyttsx3.init()
-                # Optimize for faster speech
-                self.engine.setProperty('rate', 200)  # Increased from 150
-                # Use a faster voice if available
-                voices = self.engine.getProperty('voices')
-                if voices:
-                    self.engine.setProperty('voice', voices[0].id)
-                logging.info(
-                    "Initialized Windows TTS engine with optimized settings")
-            elif platform.system() == "Darwin":  # macOS
-                import pyttsx3
-                self.engine = pyttsx3.init()
-                self.engine.setProperty('rate', 200)  # Faster speech
-                logging.info(
-                    "Initialized macOS TTS engine with optimized settings")
-            else:  # Linux
-                import pyttsx3
-                self.engine = pyttsx3.init()
-                self.engine.setProperty('rate', 200)  # Faster speech
-                logging.info(
-                    "Initialized Linux TTS engine with optimized settings")
-        except ImportError:
-            logging.error(
-                "pyttsx3 not available, falling back to system commands")
-            self.engine = None
+        self.tts_service = TTSService()
+        logging.info("Initialized TTS service for local notifications")
 
     def send_notification(self, message: str) -> bool:
         """Send TTS notification to local speakers.
@@ -80,47 +51,64 @@ class LocalSpeakerProvider(NotificationProvider):
             bool: True if the notification was sent successfully, False otherwise.
         """
         try:
-            if self.engine:
-                self.engine.say(message)
-                self.engine.runAndWait()
+            # Generate audio with speed=2.0 for faster alerts
+            audio_file = self.tts_service.generate(
+                message,
+                method="pyttsx3",  # Prefer local TTS for speed
+                speed=2.0
+            )
+
+            if audio_file:
+                # Play the audio file
+                self._play_audio_file(audio_file)
                 logging.info("Local TTS notification sent: %s", message)
+
+                # Clean up temp file
+                try:
+                    os.remove(audio_file)
+                except OSError:
+                    pass
+
                 return True
-            else:
-                # Fallback to system commands
-                return self._fallback_tts(message)
+            return False
         except (RuntimeError, AttributeError, ImportError) as e:
             logging.error("Failed to send local notification: %s", e)
             return False
 
-    def _fallback_tts(self, message: str) -> bool:
-        """Fallback TTS using system commands with secure argument passing.
-        Args:
-            message (str): The message to speak.
-        Returns:
-            bool: True if the fallback notification was sent successfully, False otherwise.
-        """
+    def _play_audio_file(self, audio_file: str) -> bool:
+        """Play audio file cross-platform."""
         import subprocess
-        try:
-            system = platform.system()
-            if system == "Windows":
-                # SECURE: Use PowerShell with proper escaping
-                # Escape single quotes for PowerShell
-                escaped_message = message.replace("'", "''")
-                subprocess.run([
-                    "powershell", "-Command",
-                    f"Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{escaped_message}')"
-                ], check=True, timeout=10)
-            elif system == "Darwin":  # macOS
-                # SECURE: Use argument list instead of shell=True
-                subprocess.run(["say", message], check=True, timeout=10)
-            else:  # Linux
-                # SECURE: Use argument list
-                subprocess.run(["espeak", message], check=True, timeout=10)
+        import platform
 
-            logging.info("Fallback TTS notification sent: %s", message)
+        system = platform.system()
+        try:
+            if system == "Windows":
+                # Windows Media Player
+                subprocess.run(["start", audio_file], shell=True, check=True)
+            elif system == "Darwin":  # macOS
+                # macOS afplay
+                subprocess.run(["afplay", audio_file], check=True)
+            else:  # Linux
+                # Linux aplay or paplay
+                subprocess.run(["aplay", audio_file], check=True)
             return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as e:
-            logging.error("Fallback TTS failed: %s", e)
+        except subprocess.CalledProcessError as e:
+            logging.error("Failed to play audio file: %s", e)
+            # Fallback: Try direct speech if file playback fails
+            return False
+
+    def _fallback_direct_speech(self, message: str):
+        """Fallback to direct speech using pyttsx3."""
+        try:
+            import pyttsx3
+            engine = pyttsx3.init()
+            engine.setProperty('rate', 400)  # Fast speech for alerts
+            engine.say(message)
+            engine.runAndWait()
+            logging.info("Direct speech notification sent: %s", message)
+            return True
+        except (ImportError, RuntimeError) as e:
+            logging.error("Direct speech fallback failed: %s", e)
             return False
 
 
@@ -170,7 +158,11 @@ class GoogleHubProvider(NotificationProvider):
 class NotificationDispatcher:
     """Main notification dispatcher that routes messages to configured targets."""
 
-    def __init__(self, google_device_ip: str = None, google_device_name: str = "Google Device", volume: float = None):
+    def __init__(
+            self,
+            google_device_ip: str = "",
+            google_device_name: str = "Google Device",
+            volume: Optional[float] = None):
         """Initialize the notification dispatcher and configure providers.
         Args:
             google_device_ip (str, optional): The IP address of the Google Hub device.
@@ -303,7 +295,7 @@ class NotificationDispatcher:
     def __enter__(self):
         """Context manager entry."""
         return self
-    
+
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Context manager exit with cleanup."""
         self.cleanup()
