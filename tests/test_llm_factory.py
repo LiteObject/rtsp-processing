@@ -44,3 +44,42 @@ def test_get_llm_missing_api_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(ValueError):
         get_llm(provider=LLMProvider.OPENAI)
+
+
+def test_openai_defaults_to_supported_model(monkeypatch):
+    """
+    Test that the OpenAI provider falls back to a vision-capable default model.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    llm = get_llm(provider="openai")
+    assert llm.model_name == "gpt-4o-mini"
+
+
+def test_openai_forwards_model_and_temperature(monkeypatch):
+    """
+    Test that explicit model and temperature values reach the client instead of
+    being replaced by defaults.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    llm = get_llm(provider="openai", model="gpt-4.1-mini", temperature=0.7)
+    assert llm.model_name == "gpt-4.1-mini"
+    assert llm.temperature == 0.7
+
+
+def test_ollama_defaults_and_host(monkeypatch):
+    """
+    Test that Ollama uses the vision default model and honours OLLAMA_HOST.
+    """
+    monkeypatch.setenv("OLLAMA_HOST", "http://ollama.local:11434/")
+    llm = get_llm(provider="ollama")
+    assert llm.model == "llama3.2-vision"
+    assert llm.base_url == "http://ollama.local:11434"
+
+
+def test_ollama_forwards_model_and_temperature():
+    """
+    Test that Ollama receives custom model and temperature values.
+    """
+    llm = get_llm(provider="ollama", model="llava", temperature=0.4)
+    assert llm.model == "llava"
+    assert llm.temperature == 0.4

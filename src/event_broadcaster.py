@@ -2,11 +2,17 @@
 Event broadcasting system for real-time UI updates.
 """
 import collections
-import threading
+import contextlib
 import json
+import logging
 import os
+import tempfile
+import threading
+import time
 from typing import Dict, Any, List
 from datetime import datetime
+
+from .event_schema import EventType
 
 
 class EventBroadcaster:
@@ -38,21 +44,35 @@ class EventBroadcaster:
             with open(self.persist_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
 
-            # Clear current events and load fresh from file
-            self.events.clear()
-            for event_data in data.get('events', []):
-                # Parse timestamp back to datetime
-                event_data['timestamp'] = datetime.fromisoformat(
-                    event_data['timestamp'])
-                self.events.append(event_data)
+            if not isinstance(data, dict):
+                return
 
+            # Build the replacement window first so a bad row cannot clear it.
+            loaded = []
+            for event_data in data.get('events', []):
+                if not isinstance(event_data, dict):
+                    continue
+                try:
+                    event_data = dict(event_data)
+                    event_data['timestamp'] = datetime.fromisoformat(
+                        event_data['timestamp'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                loaded.append(event_data)
+
+            self.events.clear()
+            self.events.extend(loaded)
             self._last_load_time = file_mtime
-        except (json.JSONDecodeError, KeyError, ValueError, OSError):
+        except (json.JSONDecodeError, KeyError, ValueError, OSError, TypeError):
             # If file is corrupted or invalid, start fresh
             pass
 
-    def _persist_events(self):
-        """Persist current events to file."""
+    def _persist_events(self) -> bool:
+        """Write the event window atomically so readers never see partial JSON.
+
+        Returns True when the file was replaced; callers keep the buffer dirty
+        on failure so the next attempt can retry.
+        """
         try:
             events_data = []
             for event in self.events:
@@ -66,14 +86,39 @@ class EventBroadcaster:
                 'last_updated': datetime.now().isoformat()
             }
 
-            with open(self.persist_file, 'w', encoding='utf-8') as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-        except (OSError, TypeError):
-            # If persistence fails, continue without it
-            pass
+            directory = os.path.dirname(os.path.abspath(self.persist_file))
+            os.makedirs(directory, exist_ok=True)
+            file_descriptor, temp_path = tempfile.mkstemp(
+                prefix=".events-", suffix=".tmp", dir=directory)
+            try:
+                with os.fdopen(file_descriptor, 'w', encoding='utf-8') as handle:
+                    json.dump(data, handle, ensure_ascii=False, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
 
-    def emit(self, event_type: str, data: Dict[str, Any]):
+                # Windows can refuse the replace while a reader holds the file.
+                for attempt in range(6):
+                    try:
+                        os.replace(temp_path, self.persist_file)
+                        break
+                    except PermissionError:
+                        if attempt == 5:
+                            raise
+                        time.sleep(0.05 * (attempt + 1))
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
+                raise
+        except (OSError, TypeError):
+            # If persistence fails, continue without it and retry next time.
+            logging.debug("Event persistence failed", exc_info=True)
+            return False
+        return True
+
+    def emit(self, event_type: "EventType | str", data: Dict[str, Any]):
         """Emit an event with timestamp."""
+        if isinstance(event_type, EventType):
+            event_type = event_type.value
         event = {
             'timestamp': datetime.now(),
             'type': event_type,
@@ -103,17 +148,17 @@ class EventBroadcaster:
     def _persist_if_dirty(self):
         """Persist events only if there are changes."""
         with self._lock:
-            if self._dirty:
-                self._persist_events()
+            if self._dirty and self._persist_events():
                 self._dirty = False
 
     def cleanup(self):
-        """Clean up timer resources."""
+        """Clean up timer resources and flush pending events."""
         if self._persist_timer and self._persist_timer.is_alive():
             self._persist_timer.cancel()
         # Persist any remaining dirty events before cleanup
-        if self._dirty:
-            self._persist_events()
+        with self._lock:
+            if self._dirty and self._persist_events():
+                self._dirty = False
 
 
 # Global broadcaster instance

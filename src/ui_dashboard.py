@@ -2,6 +2,7 @@
 Real-time Streamlit dashboard for RTSP processing monitoring.
 """
 import glob
+import html
 import os
 import re
 import sys
@@ -17,10 +18,14 @@ if __name__ == "__main__":
 
 try:
     # Try relative import first (when running as module)
+    from .config import Config
     from .event_broadcaster import broadcaster
+    from .event_schema import EventType, get_image_path
 except ImportError:
     # Fall back to absolute import (when running as script)
+    from src.config import Config
     from src.event_broadcaster import broadcaster
+    from src.event_schema import EventType, get_image_path
 
 
 def apply_custom_css():
@@ -447,7 +452,8 @@ def show_enhanced_system_status():
 
     with col3:
         # Show last detection status
-        detection_events = [e for e in events if e.get('type') == 'detection']
+        detection_events = [
+            e for e in events if e.get('type') == EventType.DETECTION.value]
         if detection_events:
             last_detection = detection_events[-1]
             status = last_detection.get('data', {}).get('status', 'unknown')
@@ -480,7 +486,7 @@ def format_event_for_display(event):
     event_type = event['type']
     data = event.get('data', {})
 
-    if event_type == 'detection':
+    if event_type == EventType.DETECTION.value:
         status = data.get('status', 'unknown')
         method = data.get('method', 'Unknown')
         if status == 'person_detected':
@@ -490,16 +496,16 @@ def format_event_for_display(event):
         else:
             return f"👁️ No person detected via {method} at {timestamp}"
 
-    elif event_type == 'image':
-        filepath = data.get('filepath', 'Unknown')
+    elif event_type == EventType.IMAGE.value:
+        filepath = get_image_path(data)
         filename = os.path.basename(filepath) if filepath else 'Unknown'
         return f"📸 **Image Captured**: {filename} at {timestamp}"
 
-    elif event_type == 'analysis':
+    elif event_type == EventType.ANALYSIS.value:
         description = data.get('description', 'No description')
         return f"🧠 **AI Analysis**: {description} at {timestamp}"
 
-    elif event_type == 'notification':
+    elif event_type == EventType.NOTIFICATION.value:
         success = data.get('success', False)
         message = data.get('message', 'No message')
         target = data.get('target', 'Unknown')
@@ -514,11 +520,12 @@ def show_enhanced_metrics(events):
     """Show enhanced metrics with custom styling."""
     st.markdown("### 📊 System Metrics")
 
-    detections = [e for e in events if e['type'] == 'detection']
-    images = [e for e in events if e['type'] == 'image']
+    detections = [e for e in events if e['type'] == EventType.DETECTION.value]
+    images = [e for e in events if e['type'] == EventType.IMAGE.value]
     person_confirmed = [e for e in detections if e['data'].get(
         'status') == 'person_confirmed']
-    notifications = [e for e in events if e['type'] == 'notification']
+    notifications = [
+        e for e in events if e['type'] == EventType.NOTIFICATION.value]
     successful_notifications = [
         e for e in notifications if e['data'].get('success', False)]
 
@@ -567,14 +574,16 @@ def show_enhanced_events(events):
 
     # Show recent events with enhanced styling
     for event in events[-15:]:  # Show last 15 events
-        timestamp = format_datetime_friendly(event['timestamp'])
+        timestamp = html.escape(format_datetime_friendly(event['timestamp']))
         event_type = event['type']
         data = event.get('data', {})
 
         # Determine card style and content based on event type
-        if event_type == 'detection':
+        if event_type == EventType.DETECTION.value:
             status = data.get('status', 'unknown')
-            method = data.get('method', 'Unknown')
+            default_method = 'LLM' if status in (
+                'person_confirmed', 'person_not_confirmed') else 'YOLO'
+            method = html.escape(str(data.get('method') or default_method))
             if status in ['person_detected', 'person_confirmed']:
                 icon = "✅" if status == 'person_confirmed' else "👤"
                 st.markdown(f"""
@@ -591,36 +600,52 @@ def show_enhanced_events(events):
                 </div>
                 """, unsafe_allow_html=True)
 
-        elif event_type == 'image':
-            filepath = data.get('filepath', 'Unknown')
+        elif event_type == EventType.IMAGE.value:
+            filepath = get_image_path(data)
             filename = os.path.basename(filepath) if filepath else 'Unknown'
+            title = ('Person Detected'
+                     if data.get('status') == 'detected' else 'Image Captured')
             st.markdown(f"""
             <div class="event-card event-image">
-                <strong>📸 Image Captured</strong><br>
-                <small>{filename} • {timestamp}</small>
+                <strong>📸 {title}</strong><br>
+                <small>{html.escape(filename)} • {timestamp}</small>
             </div>
             """, unsafe_allow_html=True)
 
-        elif event_type == 'notification':
+        elif event_type == EventType.NOTIFICATION.value:
             success = data.get('success', False)
-            message = data.get('message', 'No message')
-            target = data.get('target', 'Unknown')
+            message = str(data.get('message', 'No message'))
+            target = html.escape(str(data.get('target', 'Unknown')))
             icon = "✅" if success else "❌"
+            preview = html.escape(message[:50]) + \
+                ('...' if len(message) > 50 else '')
             st.markdown(f"""
             <div class="event-card event-notification">
                 <strong>{icon} Notification</strong><br>
                 <small>To: {target} • {timestamp}</small><br>
-                <em>"{message[:50]}{'...' if len(message) > 50 else ''}"</em>
+                <em>"{preview}"</em>
             </div>
             """, unsafe_allow_html=True)
 
-        elif event_type == 'analysis':
-            description = data.get('description', 'No description')
+        elif event_type == EventType.ANALYSIS.value:
+            description = str(data.get('description', 'No description'))
+            failed = data.get('status') == 'error'
+            title = 'AI Analysis Failed' if failed else 'AI Analysis'
+            preview = html.escape(description[:100]) + \
+                ('...' if len(description) > 100 else '')
             st.markdown(f"""
             <div class="event-card event-analysis">
-                <strong>🧠 AI Analysis</strong><br>
+                <strong>🧠 {title}</strong><br>
                 <small>{timestamp}</small><br>
-                <em>"{description[:100]}{'...' if len(description) > 100 else ''}"</em>
+                <em>"{preview}"</em>
+            </div>
+            """, unsafe_allow_html=True)
+
+        else:
+            st.markdown(f"""
+            <div class="event-card">
+                <strong>ℹ️ {html.escape(str(event_type).title())}</strong><br>
+                <small>{timestamp}</small>
             </div>
             """, unsafe_allow_html=True)
 
@@ -786,7 +811,7 @@ def main():
         st.subheader("📸 Latest Captures")
 
         # Get latest images from filesystem
-        images_dir = "images"
+        images_dir = Config.IMAGES_DIR
         if os.path.exists(images_dir):
             image_files = glob.glob(f"{images_dir}/*.jpg")
             if image_files:

@@ -20,4 +20,3 @@ class RTSPCapture:
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self.cap:
             self.cap.release()
-        cv2.destroyAllWindows()

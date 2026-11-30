@@ -4,8 +4,10 @@ test_image_capture.py
 Unit tests for the RTSP image capture utility in src/image_capture.py.
 """
 
+import os
 from unittest.mock import Mock, patch
-from src.image_capture import capture_frame_from_rtsp
+
+from src.image_capture import capture_frame_from_rtsp, cleanup_old_images
 
 
 class TestImageCapture:
@@ -91,3 +93,49 @@ class TestImageCapture:
         # Assert
         assert success is True
         assert frame == "fake_frame"
+
+
+class TestImageRetention:
+    """Test suite for the capture retention helper."""
+
+    def test_cleanup_removes_oldest_files(self, tmp_path):
+        """Retention deletes the oldest captures so only the limit remains."""
+        for index in range(5):
+            path = tmp_path / f"capture_{index}.jpg"
+            path.write_bytes(b"x")
+            os.utime(path, (1000 + index, 1000 + index))
+
+        removed = cleanup_old_images(str(tmp_path), 2)
+
+        assert removed == 3
+        assert sorted(p.name for p in tmp_path.glob("capture_*.jpg")) == [
+            "capture_3.jpg", "capture_4.jpg"]
+
+    def test_cleanup_keeps_files_within_limit(self, tmp_path):
+        """Nothing is deleted while the capture count is within the limit."""
+        (tmp_path / "capture_1.jpg").write_bytes(b"x")
+
+        assert cleanup_old_images(str(tmp_path), 5) == 0
+        assert (tmp_path / "capture_1.jpg").exists()
+
+    def test_cleanup_ignores_unrelated_files(self, tmp_path):
+        """Only capture_*.jpg files count toward the limit."""
+        (tmp_path / "notes.txt").write_bytes(b"x")
+        (tmp_path / "capture_1.jpg").write_bytes(b"x")
+
+        assert cleanup_old_images(str(tmp_path), 1) == 0
+        assert (tmp_path / "notes.txt").exists()
+
+    def test_cleanup_defaults_to_config(self, tmp_path, monkeypatch):
+        """The configured directory and limit are used when no arguments are given."""
+        from src.config import Config
+
+        monkeypatch.setattr(Config, "IMAGES_DIR", str(tmp_path))
+        monkeypatch.setattr(Config, "MAX_IMAGES", 1)
+        for index in range(2):
+            path = tmp_path / f"capture_{index}.jpg"
+            path.write_bytes(b"x")
+            os.utime(path, (1000 + index, 1000 + index))
+
+        assert cleanup_old_images() == 1
+        assert (tmp_path / "capture_1.jpg").exists()

@@ -9,6 +9,7 @@ import aiohttp
 from typing import Dict
 
 from .config import Config
+from .stream_reader import open_rtsp_capture
 
 
 async def check_openai_api() -> bool:
@@ -16,11 +17,11 @@ async def check_openai_api() -> bool:
     if not Config.OPENAI_API_KEY:
         logging.warning("OpenAI API key not configured")
         return False
-    
+
     try:
         timeout = aiohttp.ClientTimeout(total=5)
         headers = {"Authorization": f"Bearer {Config.OPENAI_API_KEY}"}
-        
+
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get("https://api.openai.com/v1/models", headers=headers) as response:
                 return response.status == 200
@@ -29,17 +30,46 @@ async def check_openai_api() -> bool:
         return False
 
 
+async def check_ollama_api() -> bool:
+    """Check if the configured Ollama host answers its model list endpoint."""
+    host = (Config.OLLAMA_HOST or "").rstrip("/")
+    if not host:
+        logging.warning("Ollama host not configured")
+        return False
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{host}/api/tags") as response:
+                return response.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        logging.error("Ollama health check failed: %s", e)
+        return False
+
+
+async def check_llm_api() -> bool:
+    """Check the LLM provider selected by `LLM_PROVIDER`."""
+    provider = (Config.DEFAULT_LLM_PROVIDER or "").strip().lower()
+    if provider == "ollama":
+        return await check_ollama_api()
+    if provider == "openai":
+        return await check_openai_api()
+    logging.warning("Unknown LLM provider: %s", provider or "<empty>")
+    return False
+
+
 def check_rtsp_stream() -> bool:
     """Check if RTSP stream is accessible."""
     if not Config.RTSP_URL:
         logging.warning("RTSP URL not configured")
         return False
-    
+
     try:
-        cap = cv2.VideoCapture(Config.RTSP_URL)
-        is_opened = cap.isOpened()
-        cap.release()
-        return is_opened
+        capture = open_rtsp_capture(Config.RTSP_URL, Config.RTSP_TIMEOUT)
+        try:
+            return capture.isOpened()
+        finally:
+            capture.release()
     except (cv2.error, OSError, ValueError) as e:
         logging.error("RTSP stream health check failed: %s", e)
         return False
@@ -47,10 +77,14 @@ def check_rtsp_stream() -> bool:
 
 def check_chromecast_device() -> bool:
     """Check if Chromecast device is reachable."""
+    if (Config.NOTIFICATION_TARGET or "").strip().lower() == "local_speaker":
+        logging.debug("Chromecast not required for the local_speaker target")
+        return True
+
     if not Config.GOOGLE_DEVICE_IP:
         logging.warning("Google device IP not configured")
         return False
-    
+
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(5)
@@ -63,19 +97,31 @@ def check_chromecast_device() -> bool:
 
 
 async def run_health_checks() -> Dict[str, bool]:
-    """Run all health checks and return results."""
+    """Run all health checks concurrently without blocking the event loop."""
     logging.info("Running health checks...")
-    
-    results = {
-        "rtsp_stream": check_rtsp_stream(),
-        "openai_api": await check_openai_api(),
-        "chromecast_device": check_chromecast_device()
+
+    blocking_checks = {
+        "rtsp_stream": check_rtsp_stream,
+        "chromecast_device": check_chromecast_device,
     }
-    
+    tasks = {
+        name: asyncio.to_thread(check) for name, check in blocking_checks.items()
+    }
+    tasks["llm_api"] = check_llm_api()
+
+    outcomes = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    results: Dict[str, bool] = {}
+    for name, outcome in zip(tasks, outcomes):
+        if isinstance(outcome, Exception):
+            logging.error("%s health check raised: %s", name, outcome)
+            results[name] = False
+        else:
+            results[name] = bool(outcome)
+
     for service, status in results.items():
         if status:
             logging.info("[OK] %s: healthy", service)
         else:
             logging.warning("[FAIL] %s: unhealthy", service)
-    
+
     return results

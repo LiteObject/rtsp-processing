@@ -79,3 +79,6 @@ images/
 logs/
 temp/
 events.json
+
+# Model weights (downloaded by Ultralytics at runtime)
+*.pt

@@ -1,0 +1,7 @@
+-r requirements.txt
+
+# Test tooling (runtime tests only; lint/type tools land in Phase 3)
+pytest>=8.4,<9
+# Test imports and plugins used directly by tests/
+anyio>=4,<5
+numpy>=1.26,<3

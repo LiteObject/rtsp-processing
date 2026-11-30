@@ -1,9 +1,16 @@
-opencv-python>=4.8.0
-ultralytics>=8.0.0
-openai>=1.0.0
-pychromecast>=13.0.0
-pyttsx3>=2.90
-python-dotenv>=1.0.0
-aiohttp>=3.8.0
-streamlit>=1.28.0
-zeroconf>=0.47.0
+# Direct runtime dependencies (imported by src/).
+# Keep this list aligned with actual imports; see IMPROVEMENT_PLAN.md (PKG-01).
+
+opencv-python>=4.11,<5
+ultralytics>=8.3,<9
+langchain-core>=0.3.66,<0.4
+langchain-openai>=0.3.27,<0.4
+langchain-ollama>=0.3.3,<0.4
+aiohttp>=3.12,<4
+python-dotenv>=1.0,<2
+pychromecast>=14.0,<15
+zeroconf>=0.147,<1
+streamlit>=1.46,<2
+pyttsx3>=2.98,<3
+gTTS>=2.5,<3
+pydub>=0.25,<1

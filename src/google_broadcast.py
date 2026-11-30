@@ -195,24 +195,61 @@ async def discover_all_chromecasts_async():
     return {cast.cast_info.host: cast for cast in chromecasts}
 
 
+async def _quit_app_async(chromecast, timeout: float = 5.0) -> None:
+    """Disconnect from the device without blocking the event loop."""
+    try:
+        async with asyncio.timeout(timeout):
+            await asyncio.to_thread(chromecast.quit_app)
+    except (TimeoutError, AttributeError, ConnectionError, OSError):
+        pass
+
+
+async def _wait_for_playback(controller, timeout: float) -> None:
+    """Poll media status until playback ends or the timeout expires.
+
+    ``MediaController.block_until_active`` blocks the calling thread, so the
+    poll runs on the event loop with ``asyncio.sleep`` between checks.
+    """
+    deadline = time.monotonic() + timeout
+    started = False
+    while time.monotonic() < deadline:
+        try:
+            state = controller.status.player_state
+        except (AttributeError, ConnectionError):
+            return
+        if state in ("BUFFERING", "PLAYING"):
+            started = True
+        elif started:
+            return
+        await asyncio.sleep(0.25)
+
+    if not started:
+        logging.warning("Media did not start playing within %.1fs", timeout)
+
+
 async def send_message_to_google_hub_async(
         message: str,
         target_device_ip: str,
         volume: float = 1.0,
         speech_rate: float = 1.5,
         port: int = 8009,
-        friendly_name: str = "Google Hub Device") -> bool:
+        friendly_name: str = "Google Hub Device",
+        timeout: Optional[float] = None) -> bool:
     """
     Sends a text-to-speech message directly to a Google Hub or compatible Chromecast device.
-    Uses direct connection approach for better reliability.
+
+    Every blocking library call is offloaded with ``asyncio.to_thread`` and the
+    whole operation is bounded by ``timeout`` (``CHROMECAST_TIMEOUT`` when not
+    given), so a stalled device cannot freeze the caller's event loop.
 
     Args:
         message (str): The message to broadcast as speech.
         target_device_ip (str): The IP address of the target Google device.
         volume (float): Volume level (0.0 to 1.0). Default is 1.0.
+        speech_rate (float): Speech rate multiplier used by the TTS URL.
         port (int): Port number for the Chromecast device. Default is 8009.
-        friendly_name (str): Friendly name for the device (for logging). 
-        Default is "Google Hub Device".
+        friendly_name (str): Friendly name for the device (for logging).
+        timeout (float, optional): Hard limit for the whole broadcast.
 
     Returns:
         bool: True if message was broadcast successfully, False otherwise.
@@ -230,6 +267,11 @@ async def send_message_to_google_hub_async(
         logging.error("Volume must be between 0.0 and 1.0")
         return False
 
+    if timeout is None:
+        from .config import Config
+        timeout = Config.CHROMECAST_TIMEOUT
+    timeout = max(float(timeout), 1.0)
+
     logging.info("Broadcasting directly to %s (%s)...",
                  friendly_name, target_device_ip)
 
@@ -238,64 +280,57 @@ async def send_message_to_google_hub_async(
     chromecast = None
 
     try:
-        # Create CastInfo for the known device
-        services: Set[Union[HostServiceInfo, MDNSServiceInfo]] = {
-            HostServiceInfo(target_device_ip, port)}
-        cast_info = CastInfo(
-            services=services,
-            uuid=uuid4(),  # Generate a temporary UUID
-            model_name="Unknown",
-            friendly_name=friendly_name,
-            host=target_device_ip,
-            port=port,
-            cast_type=None,
-            manufacturer=None
-        )
+        async with asyncio.timeout(timeout):
+            # Create CastInfo for the known device
+            services: Set[Union[HostServiceInfo, MDNSServiceInfo]] = {
+                HostServiceInfo(target_device_ip, port)}
+            cast_info = CastInfo(
+                services=services,
+                uuid=uuid4(),  # Generate a temporary UUID
+                model_name="Unknown",
+                friendly_name=friendly_name,
+                host=target_device_ip,
+                port=port,
+                cast_type=None,
+                manufacturer=None
+            )
 
-        # Connect to the Chromecast device
-        logging.info("Connecting to %s (%s:%d)...",
-                     friendly_name, target_device_ip, port)
-        chromecast = pychromecast.Chromecast(
-            cast_info, zconf=async_zconf.zeroconf)
+            logging.info("Connecting to %s (%s:%d)...",
+                         friendly_name, target_device_ip, port)
+            chromecast = await asyncio.to_thread(
+                pychromecast.Chromecast, cast_info, zconf=async_zconf.zeroconf)
 
-        # Wait for the device to be ready
-        chromecast.wait()
-        logging.info("Connected successfully to %s", friendly_name)
+            # Wait for the device to be ready
+            await asyncio.to_thread(chromecast.wait, timeout)
+            logging.info("Connected successfully to %s", friendly_name)
 
-        # Set volume after connection is established
-        chromecast.set_volume(volume)
+            # Set volume after connection is established
+            await asyncio.to_thread(chromecast.set_volume, volume)
 
-        # Start the default media receiver app
-        mc = chromecast.media_controller
+            # Use better TTS URL with improved parameters
+            tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&q={urllib.parse.quote(message)}&tl=en&client=tw-ob&ttsspeed={speech_rate}&total=1&idx=0"
 
-        # Use better TTS URL with improved parameters
-        tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&q={urllib.parse.quote(message)}&tl=en&client=tw-ob&ttsspeed={speech_rate}&total=1&idx=0"
+            logging.info("Broadcasting message: '%s'", message)
+            media_controller = chromecast.media_controller
+            await asyncio.to_thread(media_controller.play_media, tts_url, 'audio/mpeg')
 
-        logging.info("Broadcasting message: '%s'", message)
-        mc.play_media(tts_url, 'audio/mpeg')
-        mc.block_until_active()
-
-        # Wait for playback to complete
-        time.sleep(3)
-        timeout = 30
-        start_time = time.time()
-        while mc.status.player_state in ['BUFFERING', 'PLAYING'] and (time.time() - start_time) < timeout:
-            time.sleep(0.5)
+            # Wait for playback to complete
+            await _wait_for_playback(media_controller, timeout)
 
         logging.info("Message broadcast successfully!")
         return True
 
+    except TimeoutError:
+        logging.error(
+            "Google Hub broadcast timed out after %.1fs (%s)", timeout, friendly_name)
+        return False
     except (ConnectionError, OSError, pychromecast.error.ChromecastConnectionError) as e:
         logging.error("Failed to broadcast message: %s", e)
         return False
     finally:
-        try:
-            if chromecast:
-                chromecast.quit_app()
-        except (AttributeError, ConnectionError):
-            pass
-        finally:
-            await async_zconf.async_close()
+        if chromecast is not None:
+            await _quit_app_async(chromecast)
+        await async_zconf.async_close()
 
 
 def send_message_to_google_hub(
@@ -304,35 +339,27 @@ def send_message_to_google_hub(
         volume: float = 1.0,
         speech_rate: float = 1.5,
         port: int = 8009,
-        friendly_name: str = "Google Hub Device") -> bool:
+        friendly_name: str = "Google Hub Device",
+        timeout: Optional[float] = None) -> bool:
     """
     Synchronous wrapper for send_message_to_google_hub_async.
-    Use this when calling from non-async code.
+
+    Use this only from non-async code. Async callers must await the async
+    version; blocking a running event loop is not supported and returns False.
     """
+    coroutine = send_message_to_google_hub_async(
+        message, target_device_ip, volume, speech_rate, port, friendly_name, timeout)
+
     try:
-        # Check if we're already in an event loop
-        loop = asyncio.get_running_loop()
-        # If we are, we need to run in a thread to avoid "asyncio.run() cannot be called from a running event loop"
-        import concurrent.futures
-        import threading
-
-        def run_async():
-            # Create a new event loop for this thread
-            new_loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(new_loop)
-            try:
-                return new_loop.run_until_complete(send_message_to_google_hub_async(message, target_device_ip, volume, speech_rate, port, friendly_name))
-            finally:
-                new_loop.close()
-
-        # Run in a separate thread
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future = executor.submit(run_async)
-            return future.result(timeout=30)  # 30 second timeout
-
+        asyncio.get_running_loop()
     except RuntimeError:
-        # No event loop running, safe to use asyncio.run()
-        return asyncio.run(send_message_to_google_hub_async(message, target_device_ip, volume, speech_rate, port, friendly_name))
+        return asyncio.run(coroutine)
+
+    coroutine.close()
+    logging.error(
+        "send_message_to_google_hub() cannot block inside a running event loop; "
+        "await send_message_to_google_hub_async() instead")
+    return False
 
 
 def main(main_device_ip: Optional[str] = None,
@@ -351,12 +378,16 @@ def main(main_device_ip: Optional[str] = None,
     load_dotenv()
 
     # Use parameters or fall back to .env or defaults
-    resolved_device_ip = main_device_ip or os.getenv(
-        'GOOGLE_DEVICE_IP', '192.168.7.38')
+    resolved_device_ip = main_device_ip or os.getenv('GOOGLE_DEVICE_IP', '')
+    if not resolved_device_ip:
+        logging.error(
+            "No Google device IP configured. Pass --ip or set GOOGLE_DEVICE_IP.")
+        return
+
     volume = volume or float(os.getenv('GOOGLE_DEVICE_VOLUME', '1.0'))
     speech_rate = speech_rate or float(os.getenv('GOOGLE_SPEECH_RATE', '2.0'))
     friendly_name = friendly_name or os.getenv(
-        'GOOGLE_DEVICE_NAME', 'Kitchen display')
+        'GOOGLE_DEVICE_NAME', 'Google Device')
     message = message or os.getenv(
         'GOOGLE_TEST_MESSAGE', 'Hello! This is a test message.')
 
@@ -396,12 +427,16 @@ async def main_async(
     load_dotenv()
 
     # Use parameters or fall back to .env or defaults
-    resolved_device_ip = main_device_ip or os.getenv(
-        'GOOGLE_DEVICE_IP', '192.168.7.38')
+    resolved_device_ip = main_device_ip or os.getenv('GOOGLE_DEVICE_IP', '')
+    if not resolved_device_ip:
+        logging.error(
+            "No Google device IP configured. Pass --ip or set GOOGLE_DEVICE_IP.")
+        return
+
     volume = volume or float(os.getenv('GOOGLE_DEVICE_VOLUME', '1.0'))
     speech_rate = speech_rate or float(os.getenv('GOOGLE_SPEECH_RATE', '2.0'))
     friendly_name = friendly_name or os.getenv(
-        'GOOGLE_DEVICE_NAME', 'Kitchen display')
+        'GOOGLE_DEVICE_NAME', 'Google Device')
     message = message or os.getenv(
         'GOOGLE_TEST_MESSAGE', 'Hello! This is a test message.')
 
@@ -429,16 +464,16 @@ if __name__ == "__main__":
     # python src\google_broadcast.py
 
     # Override IP only
-    # python src\google_broadcast.py --ip 192.168.7.100
+    # python src\google_broadcast.py --ip 192.168.1.100
 
     # Override multiple settings
-    # python src\google_broadcast.py --ip 192.168.7.100 --volume 0.8 --speed 2.5
+    # python src\google_broadcast.py --ip 192.168.1.100 --volume 0.8 --speed 2.5
 
     # Custom message
     # python src\google_broadcast.py --message "Alert: Motion detected!"
 
     # Positional IP (backward compatible)
-    # python src\google_broadcast.py 192.168.7.100
+    # python src\google_broadcast.py 192.168.1.100
 
     import argparse
     parser = argparse.ArgumentParser(description='Google Cast TTS Broadcaster')
@@ -458,7 +493,5 @@ if __name__ == "__main__":
     device_ip = args.ip or args.device_ip
 
     start_time = time.time()
-    # main(device_ip, args.volume, args.speed, args.name, args.message)
-    end_time = time.time()
-
-    print(f"Total execution time: {end_time - start_time:.2f} seconds")
+    main(device_ip, args.volume, args.speed, args.name, args.message)
+    print(f"Total execution time: {time.time() - start_time:.2f} seconds")

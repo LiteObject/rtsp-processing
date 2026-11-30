@@ -1,0 +1,164 @@
+"""Unit tests for the async, dedup-aware notification dispatcher."""
+
+import asyncio
+import time
+
+import pytest
+
+from src.notification_dispatcher import (
+    NotificationDispatcher,
+    NotificationTarget,
+    target_from_config,
+)
+
+
+class FakeProvider:
+    """Provider double that records calls and can delay or fail."""
+
+    def __init__(self, result: bool = True, delay: float = 0.0, error=None):
+        self.result = result
+        self.delay = delay
+        self.error = error
+        self.calls = []
+
+    async def send_notification_async(self, message: str) -> bool:
+        self.calls.append(message)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def make_dispatcher(local=None, hub=None, **kwargs):
+    """Build a dispatcher with fake providers and a local-speaker default."""
+    providers = {NotificationTarget.LOCAL_SPEAKER: local or FakeProvider()}
+    if hub is not None:
+        providers[NotificationTarget.GOOGLE_HUB] = hub
+    return NotificationDispatcher(
+        providers=providers,
+        default_target=NotificationTarget.LOCAL_SPEAKER,
+        **kwargs,
+    )
+
+
+def test_target_from_config_accepts_known_values():
+    assert target_from_config("google_hub") is NotificationTarget.GOOGLE_HUB
+    assert target_from_config(" BOTH ") is NotificationTarget.BOTH
+
+
+def test_target_from_config_falls_back_for_unknown_values():
+    assert target_from_config("fax") is NotificationTarget.BOTH
+    assert target_from_config("") is NotificationTarget.BOTH
+
+
+@pytest.mark.anyio
+async def test_notify_uses_the_default_target():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider)
+
+    assert await dispatcher.notify("hello") is True
+    assert provider.calls == ["hello"]
+
+
+@pytest.mark.anyio
+async def test_repeated_message_is_suppressed_per_target():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider, dedup_window=60)
+
+    assert await dispatcher.notify("Same message") is True
+    assert await dispatcher.notify("same   MESSAGE") is True
+
+    assert provider.calls == ["Same message"]
+
+    # A different target is a different dedup key.
+    assert await dispatcher.notify(
+        "Same message", NotificationTarget.BOTH) is True
+    assert provider.calls == ["Same message", "Same message"]
+
+
+@pytest.mark.anyio
+async def test_duplicate_is_resent_after_the_window():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider, dedup_window=0.05)
+
+    await dispatcher.notify("repeat")
+    await asyncio.sleep(0.1)
+    await dispatcher.notify("repeat")
+
+    assert provider.calls == ["repeat", "repeat"]
+
+
+@pytest.mark.anyio
+async def test_both_targets_run_concurrently():
+    local = FakeProvider(delay=0.2)
+    hub = FakeProvider(delay=0.2)
+    dispatcher = make_dispatcher(local=local, hub=hub)
+
+    started = time.monotonic()
+    assert await dispatcher.notify(
+        "hello", NotificationTarget.BOTH) is True
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.35, f"targets ran sequentially ({elapsed:.2f}s)"
+    assert local.calls == ["hello"]
+    assert hub.calls == ["hello"]
+
+
+@pytest.mark.anyio
+async def test_provider_failure_is_reported_not_raised():
+    dispatcher = make_dispatcher(
+        local=FakeProvider(error=RuntimeError("boom")))
+
+    assert await dispatcher.notify("hello") is False
+
+
+@pytest.mark.anyio
+async def test_one_target_failing_does_not_skip_the_other():
+    hub = FakeProvider()
+    dispatcher = make_dispatcher(
+        local=FakeProvider(result=False), hub=hub)
+
+    assert await dispatcher.notify("hello", NotificationTarget.BOTH) is False
+    assert hub.calls == ["hello"]
+
+
+@pytest.mark.anyio
+async def test_notify_accepts_a_target_name():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider)
+
+    assert await dispatcher.notify("hello", "local_speaker") is True
+    assert provider.calls == ["hello"]
+
+
+@pytest.mark.anyio
+async def test_empty_message_is_rejected():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider)
+
+    assert await dispatcher.notify("   ") is False
+    assert provider.calls == []
+
+
+@pytest.mark.anyio
+async def test_unconfigured_target_is_rejected():
+    dispatcher = make_dispatcher(local=FakeProvider())
+
+    assert await dispatcher.notify(
+        "hello", NotificationTarget.GOOGLE_HUB) is False
+
+
+def test_dispatch_blocks_for_sync_callers():
+    provider = FakeProvider()
+    dispatcher = make_dispatcher(local=provider)
+
+    assert dispatcher.dispatch("hello") is True
+    assert provider.calls == ["hello"]
+
+
+@pytest.mark.anyio
+async def test_dispatch_refuses_to_block_a_running_loop():
+    dispatcher = make_dispatcher(local=FakeProvider())
+
+    assert dispatcher.dispatch("hello") is False

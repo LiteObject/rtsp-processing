@@ -14,6 +14,7 @@ Usage:
 import os
 import platform
 import tempfile
+import threading
 import time
 import logging
 from typing import Optional, Union
@@ -22,6 +23,17 @@ from abc import ABC, abstractmethod
 
 # Set up logging
 logger = logging.getLogger(__name__)
+
+
+def unique_temp_path(suffix: str) -> str:
+    """Return a unique, already-created temporary file path.
+
+    ``tempfile.mktemp`` is deprecated and race-prone; ``mkstemp`` reserves the
+    name atomically, and every writer here opens with truncation.
+    """
+    file_descriptor, path = tempfile.mkstemp(suffix=suffix)
+    os.close(file_descriptor)
+    return path
 
 
 class TTSMethod(Enum):
@@ -44,23 +56,41 @@ class TTSEngine(ABC):
 
 
 class PyttsxEngine(TTSEngine):
-    """pyttsx3 TTS engine (Windows SAPI, cross-platform)."""
+    """pyttsx3 TTS engine (Windows SAPI, cross-platform).
+
+    pyttsx3 engines are not thread-safe and must be created on the thread that
+    uses them, so each thread gets its own engine. A shared lock serializes
+    generation because the underlying speech APIs are process-global.
+    """
+
+    _generation_lock = threading.Lock()
 
     def __init__(self):
-        self.engine = None
+        self._local = threading.local()
+        self._available = self._get_engine() is not None
+
+    def _get_engine(self):
+        """Return this thread's engine, creating it on first use."""
+        engine = getattr(self._local, "engine", None)
+        if engine is not None:
+            return engine
+
         try:
             import pyttsx3
-            self.engine = pyttsx3.init()
+            engine = pyttsx3.init()
         except ImportError:
             logger.warning(
                 "pyttsx3 not available. Install with: pip install pyttsx3")
-        except RuntimeError as e:
+            return None
+        except (RuntimeError, OSError) as e:
             logger.warning("pyttsx3 initialization failed: %s", e)
-        except OSError as e:
-            logger.warning("pyttsx3 initialization failed: %s", e)
+            return None
+
+        self._local.engine = engine
+        return engine
 
     def is_available(self) -> bool:
-        return self.engine is not None
+        return self._available
 
     def generate_audio(
             self,
@@ -70,29 +100,35 @@ class PyttsxEngine(TTSEngine):
             **kwargs
     ) -> Optional[str]:
         """Generate audio file using pyttsx3."""
-        if not self.is_available():
+        engine = self._get_engine()
+        if engine is None:
             return None
 
         try:
-            # Configure engine
-            self.engine.setProperty('rate', int(200 * speed))  # Base 200 WPM
-            self.engine.setProperty('volume', kwargs.get('volume', 1.0))
+            with self._generation_lock:
+                # Configure engine
+                engine.setProperty('rate', int(200 * speed))  # Base 200 WPM
+                engine.setProperty('volume', kwargs.get('volume', 1.0))
 
-            # Set voice if available
-            voices = self.engine.getProperty('voices')
-            if voices and len(voices) > voice_id:
-                self.engine.setProperty('voice', voices[voice_id].id)
+                # Set voice if available
+                voices = engine.getProperty('voices')
+                if voices and len(voices) > voice_id:
+                    engine.setProperty('voice', voices[voice_id].id)
 
-            # Generate audio file
-            temp_file = tempfile.mktemp(suffix='.wav')
-            self.engine.save_to_file(text, temp_file)
-            self.engine.runAndWait()
+                # Generate audio file
+                temp_file = unique_temp_path('.wav')
+                engine.save_to_file(text, temp_file)
+                engine.runAndWait()
 
-            if os.path.exists(temp_file):
+            if os.path.exists(temp_file) and os.path.getsize(temp_file) > 0:
                 return temp_file
-            else:
-                logger.error("pyttsx3 failed to generate audio file")
-                return None
+
+            logger.error("pyttsx3 failed to generate audio file")
+            try:
+                os.remove(temp_file)
+            except OSError:
+                pass
+            return None
 
         except (OSError, RuntimeError) as e:
             logger.error("pyttsx3 error: %s", e)
@@ -100,11 +136,12 @@ class PyttsxEngine(TTSEngine):
 
     def get_voices(self) -> list:
         """Get available voices."""
-        if not self.is_available():
+        engine = self._get_engine()
+        if engine is None:
             return []
 
         try:
-            voices = self.engine.getProperty('voices')
+            voices = engine.getProperty('voices')
             return [{"id": i, "name": voice.name, "languages": getattr(voice, 'languages', [])}
                     for i, voice in enumerate(voices)] if voices else []
         except (AttributeError, OSError):
@@ -141,7 +178,7 @@ class GTTSEngine(TTSEngine):
         try:
             # Generate TTS
             tts = self._gtts.gTTS(text=text, lang=lang, slow=False)
-            temp_file = tempfile.mktemp(suffix='.mp3')
+            temp_file = unique_temp_path('.mp3')
             tts.save(temp_file)
 
             # Adjust speed if needed
@@ -161,7 +198,7 @@ class GTTSEngine(TTSEngine):
             audio = AudioSegment.from_mp3(audio_file)
             fast_audio = audio.speedup(playback_speed=speed)
 
-            new_file = tempfile.mktemp(suffix='.mp3')
+            new_file = unique_temp_path('.mp3')
             fast_audio.export(new_file, format="mp3")
 
             # Clean up original file

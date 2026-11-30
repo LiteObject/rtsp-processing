@@ -48,16 +48,20 @@ def get_llm(provider: str = "ollama", openai_api_key: str | None = None, **kwarg
     provider = str(provider).lower()
 
     if provider == "ollama":
-        model = kwargs.get("model", "llama3.2-vision")
+        model = kwargs.get("model") or "llama3.2-vision"
         temperature = kwargs.get("temperature", 0.1)
-        return ChatOllama(model=model, temperature=temperature)
+        return ChatOllama(
+            model=model,
+            temperature=temperature,
+            base_url=os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/"),
+        )
     elif provider == "openai":
         if openai_api_key is None:
             openai_api_key = os.getenv("OPENAI_API_KEY")
         if not openai_api_key:
             raise ValueError(
                 "OpenAI API key must be provided for OpenAI provider.")
-        model = kwargs.get("model", "gpt-4o")  # Updated default model name
+        model = kwargs.get("model") or "gpt-4o-mini"
         temperature = kwargs.get("temperature", 0.1)
         return ChatOpenAI(model=model, openai_api_key=openai_api_key, temperature=temperature)
     else:

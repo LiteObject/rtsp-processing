@@ -3,6 +3,8 @@ computer_vision.py
 
 This module provides computer vision utilities, including YOLOv8-based person detection.
 """
+import logging
+import os
 import threading
 
 from ultralytics import YOLO
@@ -20,6 +22,11 @@ class YOLOv8ModelSingleton:
 
     def __init__(self, model_path='yolov8n.pt'):
         if not hasattr(self, '_model'):
+            if not os.path.exists(model_path):
+                logging.info(
+                    "YOLO weights not found at %s; Ultralytics will download them on first use",
+                    model_path,
+                )
             self._model = YOLO(model_path)
 
     def __new__(cls, model_path='yolov8n.pt'):
