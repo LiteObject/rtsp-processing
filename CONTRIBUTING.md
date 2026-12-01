@@ -61,11 +61,19 @@ python -m mypy
   device. `tests/test_integration_pipeline.py` is the end-to-end wiring test.
 - Do not add tests that call a real provider or device: they are flaky and cost
   money. Use `scripts/eval_vision.py` for manual quality runs.
-- `ruff` and `mypy` settings live in [pyproject.toml](../pyproject.toml).
+- `ruff` and `mypy` settings live in [pyproject.toml](pyproject.toml).
 
-> **CI status:** the GitHub Actions workflow is not yet updated for ruff/mypy/
-> coverage (see the blocked item in [IMPROVEMENT_PLAN.md](../IMPROVEMENT_PLAN.md)).
-> Until it is, run the commands above locally.
+> **CI status:** the GitHub Actions workflow still runs only `pytest`. A reviewed
+> replacement (Python 3.11/3.12/3.13 matrix, ruff, mypy, coverage, pip cache, OpenCV
+> system libraries) is ready at [docs/ci/quality-gates.yml](docs/ci/quality-gates.yml);
+> adopting it is a maintainer decision:
+>
+> ```powershell
+> Copy-Item docs/ci/quality-gates.yml .github/workflows/test.yml -Force
+> ```
+>
+> Until then, run the commands above locally — they are the same gates and take
+> about 15 seconds.
 
 ## 4. Code layout
 
@@ -104,7 +112,7 @@ sensitive part of the system:
 ## 6. Commit conventions
 
 - Keep changes focused; update tests and docs in the same change.
-- Reference the finding ID from [IMPROVEMENT_PLAN.md](../IMPROVEMENT_PLAN.md)
+- Reference the finding ID from [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md)
   (for example `DPS-12`) when a commit addresses a known gap.
-- Add an entry to [CHANGELOG.md](../CHANGELOG.md) under "Unreleased" for
+- Add an entry to [CHANGELOG.md](CHANGELOG.md) under "Unreleased" for
   user-visible changes.

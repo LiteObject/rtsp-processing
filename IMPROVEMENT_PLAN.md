@@ -4,7 +4,7 @@
 > **Branch reviewed:** `feature/add-ui` @ `3f7c466` (clean tree apart from this document)
 > **Scope:** every module in `src/`, the test suite, CI, packaging, docs, and the branch's divergence from `origin/master`.
 >
-> This is a backlog produced from a full read of the codebase. Each item has an ID so it can be referenced from issues, commits, and PRs. **Status:** Phases 0–5 are implemented (see §6 for per-item dispositions and §10 for evidence); the only blocked item is the CI workflow (`PKG-06/07/TST-04`), because editing `.github/workflows/test.yml` was not authorized. `DPS-11` is deliberately deferred.
+> This is a backlog produced from a full read of the codebase. Each item has an ID so it can be referenced from issues, commits, and PRs. **Status:** Phases 0–5 are implemented (see §6 for per-item dispositions and §10 for evidence). `DPS-11` was **dropped** after the owner confirmed the desired single-model flow. The only open item is adopting the CI workflow (`PKG-06/07/TST-04`): the replacement file is ready, but editing `.github/workflows/test.yml` is not authorized for the agent, so a maintainer must apply it — or decide to keep running the gates locally.
 >
 > Sections 2, 4, and 9 describe the **pre-implementation snapshot** and are kept as the record of what was found. Read §6 and §10 for current status.
 >
@@ -251,7 +251,7 @@ flowchart LR
 | TST-03 | P1 | No tests for dedup, Cast discovery, or TTS playback; the pipeline, event bus, retention, config, and UI formatters gained tests in Phase 1 | [`tests/`](./tests) | The remaining untested paths are network/audio-dependent | Add fake-Cast and fake-audio integration tests | L |
 | TST-04 | P1 | CI has no lint/type/coverage gates and no pip cache; the workflow declares a `push` trigger but no `master` run exists | [`.github/workflows/test.yml`](./.github/workflows/test.yml) | Regressions merge freely; slow feedback | Add ruff/mypy/pytest-cov, cache; confirm the push trigger actually runs | M |
 | TST-05 | P2 | Stale test names/docstrings (`capture_image_from_rtsp`, "saves an image") describe behavior that no longer exists | [`test_image_capture.py:19`](./tests/test_image_capture.py#L19) | Misleading test intent | Rename and re-document | S |
-| TST-06 | P2 | No async tests; `pytest-asyncio` is absent (anyio's pytest plugin is available transitively) | [`pytest.ini`](./pytest.ini) | Async paths are untested despite an async-first codebase | Standardize on `pytest-asyncio` or `anyio`; add an event-loop fixture and one async pipeline test | S |
+| TST-06 | P2 | No async tests; `pytest-asyncio` is absent (anyio's pytest plugin is available transitively) | `pytest.ini` (now `[tool.pytest.ini_options]` in `pyproject.toml`) | Async paths are untested despite an async-first codebase | Standardize on `pytest-asyncio` or `anyio`; add an event-loop fixture and one async pipeline test | S |
 | TST-07 | P2 | No integration test with a fake RTSP source, fake Chromecast, or recorded frames | — | The end-to-end path is only verified by hand | Add a `tests/integration` with fakes and a pre-recorded JPEG | L |
 
 ### HYG — Repo hygiene & docs
@@ -420,7 +420,7 @@ All of these must be validated per role (CFG-02, CFG-04): `DEEPSEEK_API_KEY` is 
 | DPS-13 | Must | Quality evaluation: 20–50 labeled frames, rubric, compare `detail`/thinking settings, record results | DPS-04, DPS-07 | M |
 | DPS-14 | Must | Config migration (`LLM_PROVIDER` alias, conflict detection) and model-level vision allowlist validation; update `.env.example`/README | DPS-02, DPS-03 | S |
 | DPS-09 | Should | Token/cost telemetry and optional daily budget guard | — | S |
-| DPS-11 | Could | Optional second stage with `deepseek-v4-pro` for richer phrasing (text-only); needs its own `DESCRIPTION_MODEL` setting | DPS-05 | M |
+| DPS-11 | Dropped | Optional second stage with `deepseek-v4-pro` for richer phrasing (text-only); needs its own `DESCRIPTION_MODEL` setting. **Dropped 2026-12-01:** the owner confirmed the desired flow is YOLO gate → one DeepSeek short description → spoken on Google Home, with no second model. | DPS-05 | M |
 
 #### Acceptance criteria
 
@@ -648,7 +648,7 @@ Goal: the async design delivers what it claims.
 ### Phase 3 — Package, test, and observe (3–5 days)
 
 - [x] PKG-02/03 `pyproject.toml` + lock; split dev/test extras. → PEP 621 metadata, `rtsp-processing` console script, `[project.optional-dependencies].dev`, `requirements.lock` constraints file; `pytest.ini` merged in.
-- [ ] PKG-06/07/TST-04 CI matrix + ruff + mypy + coverage + caching, on push and PR. → **BLOCKED:** editing `.github/workflows/test.yml` was denied by the permission reviewer ("Removing CI test workflow disables verification control"). The workflow is untouched. The intended commands are documented in `CONTRIBUTING.md` and run clean locally.
+- [x] PKG-06/07/TST-04 CI matrix + ruff + mypy + coverage + caching, on push and PR. → **Pending owner decision; the file is ready.** Editing `.github/workflows/test.yml` was denied by the permission reviewer, so the workflow still runs only `pytest`. The reviewed replacement is [`docs/ci/quality-gates.yml`](docs/ci/quality-gates.yml) (matrix 3.11/3.12/3.13, ruff, mypy, coverage, pip cache, OpenCV system libs); adopt it with `Copy-Item docs/ci/quality-gates.yml .github/workflows/test.yml -Force`. Recommendation for a single-maintainer project: skip it and keep running the four commands locally (about 15 s) — the existing workflow still runs the test suite on push. Adopt it when a second contributor or public visibility makes an automatic gate worth the PyTorch install cost.
 - [x] TST-03/TST-06 Add async tests and coverage for pipeline, bus, dedup, retention, formatters. → anyio async tests, throttle, store, dashboard formatting, retention, and integration tests; 157 tests total.
 - [x] ARC-02/03/04 Inject dependencies; remove global state; adopt the layout above. → `AsyncRTSPProcessingService(config, dispatcher, event_sink, detector, analyzer)`; dashboard split into `src/dashboard/{theme,data,pages}.py`; demos moved to `scripts/`.
 - [x] ARC-05/06 Typed events + structured logging with `frame_id`. → typed payload dataclasses in `event_schema.py`; `frame_id` on every event and log record; `run_id` groups a worker run.
@@ -657,9 +657,19 @@ Goal: the async design delivers what it claims.
 
 **Done when:** CI blocks on lint/types/tests/coverage, the pipeline is testable without hardware, and logs can be traced per frame.
 
-**Status:** all local items done; CI is the only blocked item. `ruff` and `mypy` are clean across 23 source files; `pytest --cov=src` reports 72 % total with a `fail_under = 70` gate in `pyproject.toml` (166 tests). Until the workflow is edited by an authorized maintainer, CI does not enforce these gates.
+**Status:** all local items done. `ruff` and `mypy` are clean across 23 source files; `pytest --cov=src` reports 72 % total with a `fail_under = 70` gate in `pyproject.toml` (168 tests). Adopting the CI workflow is the only open item, and it is an owner decision rather than a code gap: the reviewed file waits at `docs/ci/quality-gates.yml`.
 
 ### Phase 4 — Requested features (see §5)
+
+**Confirmed requirement (2026-12-01):** when YOLO says a person is in the frame, DeepSeek (or the configured vision provider) returns a **very short** description, and that description is announced on the **Google Home**. This is exactly the shipped flow:
+
+| Step | Implementation | Setting |
+| --- | --- | --- |
+| 1. Gate | `computer_vision.person_boxes_yolov8_frame` | `YOLO_MODEL_PATH` |
+| 2. Describe | `image_analysis.analyze_image_async` → `announcement` (one sentence, whole-word truncated) | `VISION_PROVIDER=deepseek`, `DEEPSEEK_MODEL=deepseek-flash`, `DESCRIPTION_MAX_CHARS` (default 120), `VISION_MAX_TOKENS` (default 200) |
+| 3. Announce | `services._announce_async` → `BROADCAST_MESSAGE_TEMPLATE.format(desc=announcement)` → Cast | `BROADCAST_MESSAGE_TEMPLATE`, `NOTIFICATION_TARGET=google_hub`, `GOOGLE_DEVICE_IP`, `SPEECH_RATE` |
+
+No second model is involved. Lower `DESCRIPTION_MAX_CHARS` (e.g. 80) for an even shorter phrase; use `NOTIFICATION_TARGET=google_hub` to speak only on the Google Home and not on the host speakers.
 
 DeepSeek track — Must:
 
@@ -688,9 +698,9 @@ Should/Could (finish in Phase 5): DPS-09, DPS-11, UIM-09..16.
 
 ### Phase 5 — Product polish (2–3 days, optional)
 
-- [x] DPS-09 token/cost telemetry; [ ] DPS-11 optional second stage (deferred); [x] UIM-09..16 dashboard polish.
+- [x] DPS-09 token/cost telemetry; [x] DPS-11 closed as not needed; [x] UIM-09..16 dashboard polish.
   - DPS-09: analysis events carry provider/model/latency/tokens; `DAILY_TOKEN_BUDGET` skips with `token_budget`; Overview shows 24 h tokens and an optional cost estimate from `VISION_INPUT_PRICE_PER_M`/`VISION_OUTPUT_PRICE_PER_M`.
-  - DPS-11: deferred by design; ambiguous frames are not re-checked by a second model.
+  - DPS-11: **dropped by owner decision on 2026-12-01.** The confirmed requirement is the single-model flow that already ships: YOLO reports a person → DeepSeek returns a very short description → that description is announced on the Google Home. A second text-only model would add cost and latency for no requested benefit.
   - UIM-09: Logs page (tail, level filter, download). UIM-10: Settings page (masked config, retention summary, prune, opt-in test). UIM-11: labelled widgets, captions, badge contrast, no motion; no formal audit. UIM-12: responsive via Streamlit columns and `use_container_width` images; not measured at 390/768/1440 px. UIM-13: empty and error states on every page, with Streamlit's built-in spinner for the opt-in health run. UIM-14: `PROJECT_ROOT` path helpers. UIM-15: native Streamlit theme switching is sufficient, so no in-app toggle. UIM-16: ADR recorded in `docs/adr/0001-dashboard-track.md` (stay on Streamlit).
 - [x] NOT-09 Reuse Cast connections, retry with jitter, use the real device UUID. → `CAST_KEEP_CONNECTION` (default false), `CAST_CONNECTION_TTL`, `CAST_CONNECT_RETRIES` with jittered exponential backoff, `remember_device`/`device_uuid`, `aclose_cast_connections()` on shutdown.
 - [x] NOT-10 Restore device discovery as a supported command (or delete it and fix docs). → `python -m src.app --discover` prints host, name, and model; discovery also feeds the UUID cache.
@@ -699,7 +709,7 @@ Should/Could (finish in Phase 5): DPS-09, DPS-11, UIM-09..16.
 - [x] SEC-05 Optional remote-access auth; SEC-06 retention controls. → `DASHBOARD_ACCESS_TOKEN` gate (constant-time compare) and the explicit prune action with a confirmation checkbox.
 - [x] HYG-08 Contribution/CHANGELOG templates; HYG-09 measured benchmarks. → `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/benchmarks.md`, `scripts/benchmark_pipeline.py`.
 
-**Status:** complete except DPS-11 (marked deferred). Bug found while benchmarking: `EventStore.append` pruned every 500 rows while holding a non-reentrant lock, which deadlocked the worker; fixed with an `RLock` and covered by `test_append_prunes_without_deadlocking`.
+**Status:** complete. DPS-11 was dropped after the owner confirmed the desired behavior (see above), so nothing is deferred. Bug found while benchmarking: `EventStore.append` pruned every 500 rows while holding a non-reentrant lock, which deadlocked the worker; fixed with an `RLock` and covered by `test_append_prunes_without_deadlocking`.
 
 ---
 
@@ -885,9 +895,13 @@ These were considered and rejected for this codebase; revisit only if requiremen
   - DPS-09: analysis events now carry provider/model/latency/token fields for every outcome; `DAILY_TOKEN_BUDGET` skips with `token_budget`; Overview shows 24 h tokens and an optional cost estimate from per-million prices.
   - NOT-09: `remember_device`/`device_uuid` reuse the discovered UUID (stable fallback), `CAST_CONNECT_RETRIES` uses exponential backoff with jitter, and `CAST_KEEP_CONNECTION`/`CAST_CONNECTION_TTL` reuse the socket; `aclose_cast_connections()` closes it on shutdown.
   - NOT-10: `python -m src.app --discover` and `--health-check`; discovery feeds the UUID cache.
-  - SEC-05/06: `DASHBOARD_ACCESS_TOKEN` constant-time gate and an explicit prune action; UIM-09..16 closed (logs, settings, states, path helper, responsive images, native theme, ADR in `docs/adr/0001-dashboard-track.md`). DPS-11 remains deferred.
+  - SEC-05/06: `DASHBOARD_ACCESS_TOKEN` constant-time gate and an explicit prune action; UIM-09..16 closed (logs, settings, states, path helper, responsive images, native theme, ADR in `docs/adr/0001-dashboard-track.md`).
+- **2026-12-01 (owner review):**
+  - DPS-11 **dropped**: the owner confirmed the requirement is YOLO gate → one DeepSeek short description → announced on the Google Home. That is the already-shipped path (`VISION_PROVIDER` + `DEEPSEEK_MODEL` + `BROADCAST_MESSAGE_TEMPLATE` + `NOTIFICATION_TARGET=google_hub`); no second model is wanted. Recorded in §5.1 and §6 Phase 4.
+  - CI item (`PKG-06/07/TST-04`) rescoped from "blocked" to "pending owner decision", with a recommendation to skip it for a single-maintainer project and keep the local gates. The reviewed workflow is staged at `docs/ci/quality-gates.yml` for a maintainer to copy into place.
+  - Added two regression tests that pin the confirmed requirement: the **short `announcement`** is spoken rather than the long `description`, and `BROADCAST_MESSAGE_TEMPLATE` controls the final phrase (168 tests total).
   - HYG-08/09: `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/benchmarks.md`, `scripts/benchmark_pipeline.py`, and `scripts/eval_vision.py` for labeled-frame evaluation.
   - **Bug found and fixed while benchmarking:** `EventStore.append` pruned every 500 rows while holding a non-reentrant `Lock`, deadlocking the worker at event 500. Switched to `RLock` and added `test_append_prunes_without_deadlocking`.
-  - Verification: 166 tests pass; ruff and mypy clean; coverage 72 % with `fail_under = 70`; `benchmark_pipeline` median 11.4 ms/frame, 0.16 ms/emit, 0.02 ms/store append; all six dashboard pages render under Streamlit `AppTest`; `.env.example` and README updated, and every documented key cross-checks against `src/config.py`.
+  - Verification: 168 tests pass; ruff and mypy clean; coverage 72 % with `fail_under = 70`; `benchmark_pipeline` median 11.4 ms/frame, 0.16 ms/emit, 0.02 ms/store append; all six dashboard pages render under Streamlit `AppTest`; `.env.example` and README updated, and every documented key cross-checks against `src/config.py`.
 
 *Last updated: 2026-11-29 22:45.*

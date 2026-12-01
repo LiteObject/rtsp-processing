@@ -242,3 +242,52 @@ def test_token_budget_resets_on_a_new_day(service):
 
     assert processing._within_token_budget() is True
     assert processing._tokens_used_today == 0
+
+
+@pytest.mark.anyio
+async def test_short_announcement_is_spoken_instead_of_the_full_description(
+        service, monkeypatch):
+    """The Google Home hears the short announcement, never the long description."""
+    processing, recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"status": "person",
+                "person_present": True,
+                "announcement": "Someone is at the door.",
+                "description": "A person in a blue jacket carrying a parcel is "
+                               "standing at the front door in the afternoon sun."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    spoken = processing.dispatcher.messages[-1][0]
+    assert spoken == "Person detected: Someone is at the door."
+    assert "blue jacket" not in spoken
+
+    notification = _events_of(recorder, "notification")[-1]
+    assert notification["message"] == spoken
+
+
+@pytest.mark.anyio
+async def test_broadcast_template_controls_the_spoken_phrase(service, monkeypatch):
+    processing, _recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+    monkeypatch.setattr(processing.config, "BROADCAST_MESSAGE_TEMPLATE",
+                        "Heads up: {announcement}")
+
+    async def person(*args, **kwargs):
+        return {"status": "person",
+                "person_present": True,
+                "announcement": "Someone is at the door.",
+                "description": "Long description that must not be spoken."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    assert processing.dispatcher.messages[-1][0] == (
+        "Heads up: Someone is at the door.")

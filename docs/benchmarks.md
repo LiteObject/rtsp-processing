@@ -54,7 +54,7 @@ with ~40 events and ~17 captures: no exceptions, metrics and tables populated.
 
 ## Test suite
 
-`pytest -q` runs 166 tests (unit, async, Streamlit AppTest, and integration) in
+`pytest -q` runs 168 tests (unit, async, Streamlit AppTest, and integration) in
 about 13 s on the same machine. Coverage is 72 % with a `fail_under = 70` gate
 configured in [pyproject.toml](../pyproject.toml); run
 `pytest --cov=src --cov-report=term-missing` to see the breakdown.

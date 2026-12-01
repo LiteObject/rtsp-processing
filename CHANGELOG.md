@@ -75,7 +75,8 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ### Known gaps
 
-- CI workflow (`.github/workflows/test.yml`) still runs the old command set; the
-  planned matrix, ruff, mypy, and coverage gates are blocked.
+- CI workflow (`.github/workflows/test.yml`) still runs only `pytest`; adopting the
+  ruff/mypy/coverage matrix is a maintainer decision (a reviewed replacement is ready
+  at `docs/ci/quality-gates.yml`).
 - `NOT-09` Cast connection reuse is opt-in and off by default.
 - `DPS-11` (second-stage verification of ambiguous frames) is not implemented.
