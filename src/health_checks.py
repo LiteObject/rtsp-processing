@@ -47,14 +47,34 @@ async def check_ollama_api() -> bool:
         return False
 
 
+async def check_deepseek_api() -> bool:
+    """Probe the DeepSeek model list endpoint (no tokens are spent)."""
+    if not Config.DEEPSEEK_API_KEY:
+        logging.warning("DeepSeek API key not configured")
+        return False
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        headers = {"Authorization": f"Bearer {Config.DEEPSEEK_API_KEY}"}
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{Config.DEEPSEEK_BASE_URL}/models", headers=headers) as response:
+                return response.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        logging.error("DeepSeek API health check failed: %s", e)
+        return False
+
+
 async def check_llm_api() -> bool:
-    """Check the LLM provider selected by `LLM_PROVIDER`."""
-    provider = (Config.DEFAULT_LLM_PROVIDER or "").strip().lower()
+    """Check the vision provider selected by ``VISION_PROVIDER``."""
+    provider = (Config.VISION_PROVIDER or "").strip().lower()
+    logging.info("Checking vision provider: %s", provider or "<empty>")
     if provider == "ollama":
         return await check_ollama_api()
+    if provider == "deepseek":
+        return await check_deepseek_api()
     if provider == "openai":
         return await check_openai_api()
-    logging.warning("Unknown LLM provider: %s", provider or "<empty>")
+    logging.warning("Unknown vision provider: %s", provider or "<empty>")
     return False
 
 
@@ -111,7 +131,7 @@ async def run_health_checks() -> Dict[str, bool]:
 
     outcomes = await asyncio.gather(*tasks.values(), return_exceptions=True)
     results: Dict[str, bool] = {}
-    for name, outcome in zip(tasks, outcomes):
+    for name, outcome in zip(tasks, outcomes, strict=False):
         if isinstance(outcome, Exception):
             logging.error("%s health check raised: %s", name, outcome)
             results[name] = False

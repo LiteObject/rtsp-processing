@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -13,22 +14,39 @@ from typing import Dict, Any, List
 from datetime import datetime
 
 from .event_schema import EventType
+from .event_store import EventStore, new_run_id
 
 
 class EventBroadcaster:
     """Thread-safe event broadcaster for real-time UI updates."""
 
     def __init__(self, max_events: int = 100, persist_file: str = "events.json",
-                 batch_interval: float = 2.0):
-        self.events = collections.deque(maxlen=max_events)
+                 batch_interval: float = 2.0, store: EventStore | None = None,
+                 run_id: str | None = None):
+        self.events: collections.deque[Dict[str, Any]] = collections.deque(
+            maxlen=max_events)
         self._lock = threading.Lock()
         self.persist_file = persist_file
         self.max_events = max_events
-        self._last_load_time = 0
+        self._last_load_time = 0.0
         self._batch_interval = batch_interval
-        self._persist_timer = None
+        self._persist_timer: threading.Timer | None = None
         self._dirty = False
+        self._store: EventStore | None = None
+        self.run_id = run_id or new_run_id()
         self._load_persisted_events()
+        if store is not None:
+            self.attach_store(store)
+
+    def attach_store(self, store: EventStore) -> None:
+        """Write future events to the SQLite store and import legacy JSON once."""
+        store.initialize()
+        store.import_json(self.persist_file)
+        self._store = store
+
+    def detach_store(self) -> None:
+        """Stop writing to the SQLite store."""
+        self._store = None
 
     def _load_persisted_events(self):
         """Load persisted events from file if newer than last load."""
@@ -115,17 +133,26 @@ class EventBroadcaster:
             return False
         return True
 
-    def emit(self, event_type: "EventType | str", data: Dict[str, Any]):
-        """Emit an event with timestamp."""
+    def emit(self, event_type: "EventType | str", data: Dict[str, Any],
+             frame_id: str | None = None):
+        """Emit an event with timestamp and optional frame correlation id."""
         if isinstance(event_type, EventType):
             event_type = event_type.value
         event = {
             'timestamp': datetime.now(),
             'type': event_type,
-            'data': data
+            'data': data,
+            'run_id': self.run_id,
         }
+        if frame_id:
+            event['frame_id'] = frame_id
         with self._lock:
             self.events.append(event)
+            if self._store is not None:
+                try:
+                    self._store.append(event)
+                except (sqlite3.Error, RuntimeError, ValueError, TypeError) as exc:
+                    logging.warning("Event store append failed: %s", exc)
             self._dirty = True
             self._schedule_persist()
 

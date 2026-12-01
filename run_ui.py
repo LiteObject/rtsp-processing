@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""
-Standalone entry point for the Streamlit UI dashboard.
-This script can be run directly with: streamlit run run_ui.py
-"""
-from src.ui_dashboard import main
-import sys
-import os
+"""Standalone Streamlit entry point: ``streamlit run run_ui.py``."""
 
-# Add the project root to Python path
+import os
+import sys
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Import and run the main dashboard function
+from src.ui_dashboard import main  # noqa: E402
 
 if __name__ == "__main__":
     main()

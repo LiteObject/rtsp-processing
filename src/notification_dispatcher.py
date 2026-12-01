@@ -120,16 +120,22 @@ class LocalSpeakerProvider(NotificationProvider):
 class GoogleHubProvider(NotificationProvider):
     """Google Hub/Chromecast TTS provider."""
 
-    def __init__(self, device_ip: str, friendly_name: str = "Google Device", volume: float = 1.0):
+    def __init__(self, device_ip: str, friendly_name: str = "Google Device",
+                 volume: float = 1.0, speech_rate: Optional[float] = None):
         """Initialize the Google Hub provider.
         Args:
             device_ip (str): The IP address of the Google Hub device.
             friendly_name (str): The friendly name of the device.
             volume (float): The broadcast volume (0.0 to 1.0).
+            speech_rate (float, optional): Speech rate for the Google TTS URL.
         """
         self.device_ip = device_ip
         self.friendly_name = friendly_name
         self.volume = volume
+        if speech_rate is None:
+            from .config import Config
+            speech_rate = Config.SPEECH_RATE
+        self.speech_rate = speech_rate
 
     async def send_notification_async(self, message: str) -> bool:
         """Broadcast through the asynchronous Cast client."""
@@ -140,6 +146,7 @@ class GoogleHubProvider(NotificationProvider):
                 message,
                 self.device_ip,
                 volume=self.volume,
+                speech_rate=self.speech_rate,
                 friendly_name=self.friendly_name,
             )
         except (ImportError, RuntimeError, ValueError, OSError) as e:
@@ -158,6 +165,7 @@ class GoogleHubProvider(NotificationProvider):
             message,
             self.device_ip,
             volume=self.volume,
+            speech_rate=self.speech_rate,
             friendly_name=self.friendly_name,
         )
 
@@ -198,7 +206,8 @@ class NotificationDispatcher:
                     from .config import Config
                     volume = Config.BROADCAST_VOLUME
                 providers[NotificationTarget.GOOGLE_HUB] = GoogleHubProvider(
-                    google_device_ip, google_device_name, volume
+                    google_device_ip, google_device_name, volume,
+                    speech_rate=Config.SPEECH_RATE,
                 )
         self.providers: Dict[NotificationTarget, NotificationProvider] = dict(
             providers)
@@ -248,7 +257,7 @@ class NotificationDispatcher:
         )
 
         overall_success = True
-        for provider, result in zip(providers, results):
+        for provider, result in zip(providers, results, strict=False):
             if isinstance(result, Exception):
                 logging.error("%s notification failed: %s",
                               type(provider).__name__, result)
@@ -313,6 +322,12 @@ class NotificationDispatcher:
         """Release dispatcher resources; providers currently hold none."""
         logging.debug("Notification dispatcher cleaned up")
 
+    async def aclose(self) -> None:
+        """Close async resources such as reused Cast connections."""
+        from .google_broadcast import aclose_cast_connections
+
+        await aclose_cast_connections()
+
     def __enter__(self):
         """Context manager entry."""
         return self
@@ -320,48 +335,3 @@ class NotificationDispatcher:
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Context manager exit with cleanup."""
         self.cleanup()
-
-
-def main(send_test: bool = False) -> None:
-    """Send demo notifications using the configured providers."""
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s - %(levelname)s - %(message)s")
-
-    from .config import Config
-
-    if not Config.GOOGLE_DEVICE_IP:
-        logging.info(
-            "GOOGLE_DEVICE_IP is not set; only the local speaker is configured")
-
-    dispatcher = NotificationDispatcher(
-        google_device_ip=Config.GOOGLE_DEVICE_IP or "",
-        google_device_name=Config.GOOGLE_DEVICE_NAME,
-    )
-
-    try:
-        success = dispatcher.dispatch(
-            "Person detected: Someone is at the door")
-        print(f"Notification sent: {success}")
-
-        # Repeats inside the dedup window are suppressed rather than replayed.
-        duplicate = dispatcher.dispatch(
-            "Person detected: Someone is at the door")
-        print(f"Duplicate suppressed: {duplicate}")
-
-        if send_test:
-            # Opt-in: speaks a test message to every configured provider.
-            results = asyncio.run(dispatcher.test_all_providers())
-            for target, result in results.items():
-                print(f"{target.value}: {'OK' if result else 'FAILED'}")
-    finally:
-        dispatcher.cleanup()
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="Notification dispatcher demo")
-    parser.add_argument("--test", action="store_true",
-                        help="Send a test message to every provider")
-    main(send_test=parser.parse_args().test)

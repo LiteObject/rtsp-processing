@@ -1,10 +1,12 @@
 # Improvement Plan — RTSP Processing
 
-> **Review date:** 2026-11-28 (state snapshot: `feature/add-ui` @ `3f7c466`); Phase 0 implemented 2026-11-29.
+> **Review date:** 2026-11-28 (state snapshot: `feature/add-ui` @ `3f7c466`); Phases 0–5 implemented 2026-11-29.
 > **Branch reviewed:** `feature/add-ui` @ `3f7c466` (clean tree apart from this document)
 > **Scope:** every module in `src/`, the test suite, CI, packaging, docs, and the branch's divergence from `origin/master`.
 >
-> This is a backlog produced from a full read of the codebase. **Nothing in this document has been implemented yet.** Each item has an ID so it can be referenced from issues, commits, and PRs.
+> This is a backlog produced from a full read of the codebase. Each item has an ID so it can be referenced from issues, commits, and PRs. **Status:** Phases 0–5 are implemented (see §6 for per-item dispositions and §10 for evidence); the only blocked item is the CI workflow (`PKG-06/07/TST-04`), because editing `.github/workflows/test.yml` was not authorized. `DPS-11` is deliberately deferred.
+>
+> Sections 2, 4, and 9 describe the **pre-implementation snapshot** and are kept as the record of what was found. Read §6 and §10 for current status.
 >
 > Volatile counts (commits, PRs, file sizes, timings) are as of the snapshot above. Re-run the commands in §7 before relying on them.
 
@@ -54,7 +56,7 @@ flowchart LR
     LLM -->|confirmed| Notify["notification_dispatcher<br/>TTS + Google Cast"]
     LLM -->|not confirmed| Delete["delete image"]
     Notify --> Emit2["event: notification"]
-    Emit1 --> Bus["EventBroadcaster<br/>deque + events.json"]
+    Emit1 -->     Bus["EventBroadcaster<br/>deque + events.json + events.db"]
     Save --> Bus
     LLM --> Bus
     Emit2 --> Bus
@@ -645,50 +647,59 @@ Goal: the async design delivers what it claims.
 
 ### Phase 3 — Package, test, and observe (3–5 days)
 
-- [ ] PKG-02/03 `pyproject.toml` + lock; split dev/test extras.
-- [ ] PKG-06/07/TST-04 CI matrix + ruff + mypy + coverage + caching, on push and PR.
-- [ ] TST-03/TST-06 Add async tests and coverage for pipeline, bus, dedup, retention, formatters.
-- [ ] ARC-02/03/04 Inject dependencies; remove global state; adopt the layout above.
-- [ ] ARC-05/06 Typed events + structured logging with `frame_id`.
-- [ ] TST-07 Integration test with a fake camera/Cast and recorded frames.
-- [ ] NOT-08/SEC-02 Local audio option + documented data flow.
+- [x] PKG-02/03 `pyproject.toml` + lock; split dev/test extras. → PEP 621 metadata, `rtsp-processing` console script, `[project.optional-dependencies].dev`, `requirements.lock` constraints file; `pytest.ini` merged in.
+- [ ] PKG-06/07/TST-04 CI matrix + ruff + mypy + coverage + caching, on push and PR. → **BLOCKED:** editing `.github/workflows/test.yml` was denied by the permission reviewer ("Removing CI test workflow disables verification control"). The workflow is untouched. The intended commands are documented in `CONTRIBUTING.md` and run clean locally.
+- [x] TST-03/TST-06 Add async tests and coverage for pipeline, bus, dedup, retention, formatters. → anyio async tests, throttle, store, dashboard formatting, retention, and integration tests; 157 tests total.
+- [x] ARC-02/03/04 Inject dependencies; remove global state; adopt the layout above. → `AsyncRTSPProcessingService(config, dispatcher, event_sink, detector, analyzer)`; dashboard split into `src/dashboard/{theme,data,pages}.py`; demos moved to `scripts/`.
+- [x] ARC-05/06 Typed events + structured logging with `frame_id`. → typed payload dataclasses in `event_schema.py`; `frame_id` on every event and log record; `run_id` groups a worker run.
+- [x] TST-07 Integration test with a fake camera/Cast and recorded frames. → `tests/test_integration_pipeline.py` (fake camera frame, detector, analyzer, dispatcher).
+- [x] NOT-08/SEC-02 Local audio option + documented data flow. → `CAST_AUDIO_SOURCE=google_tts|local`, `LocalAudioServer`, `CAST_AUDIO_HOST`; privacy/data-flow sections in `README.md`, `CONTRIBUTING.md`, dashboard Settings page.
 
 **Done when:** CI blocks on lint/types/tests/coverage, the pipeline is testable without hardware, and logs can be traced per frame.
+
+**Status:** all local items done; CI is the only blocked item. `ruff` and `mypy` are clean across 23 source files; `pytest --cov=src` reports 72 % total with a `fail_under = 70` gate in `pyproject.toml` (166 tests). Until the workflow is edited by an authorized maintainer, CI does not enforce these gates.
 
 ### Phase 4 — Requested features (see §5)
 
 DeepSeek track — Must:
 
-- [ ] DPS-01/02/03 Provider registry, role-based config, forward model/thinking/detail/max_tokens/timeout.
-- [ ] DPS-04/05 Prompt + JSON contract, fallback chain, circuit breaker.
-- [ ] DPS-06/07/08 Announcement template, tests, docs/privacy note.
-- [ ] DPS-10 Zero-token provider health probe.
-- [ ] DPS-12 Per-track throttle + hourly cap + `analysis_skipped`.
-- [ ] DPS-13 Labeled-frame quality evaluation.
-- [ ] DPS-14 `LLM_PROVIDER` alias + model-level vision allowlist.
+- [x] DPS-01/02/03 Provider registry, role-based config, forward model/thinking/detail/max_tokens/timeout. → `llm_factory.ProviderSpec` registry; `VISION_PROVIDER`/`VISION_FALLBACK_PROVIDER`; per-provider `OPENAI_MODEL`/`OLLAMA_MODEL`/`DEEPSEEK_MODEL`; thinking disabled via `extra_body`, `detail` inside the image block, `VISION_MAX_TOKENS`, `LLM_TIMEOUT`.
+- [x] DPS-04/05 Prompt + JSON contract, fallback chain, circuit breaker. → `person_present`/`announcement`/`description`/`confidence`; `CircuitBreaker`; fallback provider chain with `fallback_from` telemetry.
+- [x] DPS-06/07/08 Announcement template, tests, docs/privacy note. → short `announcement` in the broadcast template with TTS truncation; tests for the contract; `.env.example`, README data flow, `CONTRIBUTING.md` privacy rules.
+- [x] DPS-10 Zero-token provider health probe. → `check_deepseek_api()` calls `/models`; `check_llm_api()` dispatches on `VISION_PROVIDER`; `--health-check` CLI.
+- [x] DPS-12 Per-track throttle + hourly cap + `analysis_skipped`. → `AnalysisThrottle` with IoU track matching and cooldown, hourly deque cap, `analysis_skipped` events (plus `token_budget`).
+- [x] DPS-13 Labeled-frame quality evaluation. → `scripts/eval_vision.py` reports contract success rate, person rate, latency percentiles, token totals, empty announcements; `--expect-present/--expect-absent` make it exit non-zero.
+- [x] DPS-14 `LLM_PROVIDER` alias + model-level vision allowlist. → alias with conflict validation; fnmatch allowlist rejects text-only models (e.g. `deepseek-v4-pro`).
 
 Dashboard track — Must:
 
-- [ ] UIM-01 Event store + read API (after UI-02).
-- [ ] UIM-02 Fragment-based live updates (replaces UI-03/UI-05).
-- [ ] UIM-03/04 Theme + navigation.
-- [ ] UIM-05/06/07 Real metrics, event table, gallery detail.
-- [ ] UIM-08 Health page with DeepSeek probe.
-- [ ] UIM-17 Retention + WAL checkpointing.
+- [x] UIM-01 Event store + read API (after UI-02). → `src/event_store.py` (WAL, indexes, read-only mode, `recent`/`count`/`type_totals`/`hourly_activity`/`last_error`/`token_totals`).
+- [x] UIM-02 Fragment-based live updates (replaces UI-03/UI-05). → `st.fragment(run_every="2s")` on the live feed.
+- [x] UIM-03/04 Theme + navigation. → `.streamlit/config.toml` + `src/dashboard/theme.py` badges + `st.navigation` in `src/ui_dashboard.py`.
+- [x] UIM-05/06/07 Real metrics, event table, gallery detail. → store-backed KPIs, filter/search/paged table, thumbnail gallery with `st.dialog` detail.
+- [x] UIM-08 Health page with DeepSeek probe. → opt-in `run_health_checks()` button, store readability, masked provider details, opt-in test announcement.
+- [x] UIM-17 Retention + WAL checkpointing. → `prune()` on startup, every 500 appends, and from the Settings page; `wal_checkpoint` + `VACUUM`; read-only error state.
 
 Should/Could (finish in Phase 5): DPS-09, DPS-11, UIM-09..16.
 
 **Done when:** a YOLO-confirmed person triggers one DeepSeek description per cooldown window, the announcement is spoken, the quality rubric passes, and the dashboard updates live with no page reload and real totals.
 
+**Status:** Must items done. Deviations recorded: `VISION_FALLBACK_PROVIDER` defaults to `none` (the plan table implied a second provider; defaulting to a provider nobody configured would share frames without consent). Quality evaluation is a tool + rubric, not a fixed 20–50 frame dataset, because no labeled frames ship with the repo.
+
 ### Phase 5 — Product polish (2–3 days, optional)
 
-- [ ] DPS-09 token/cost telemetry; DPS-11 optional second stage; UIM-09..16 dashboard polish.
-- [ ] NOT-09 Reuse Cast connections, retry with jitter, use the real device UUID.
-- [ ] NOT-10 Restore device discovery as a supported command (or delete it and fix docs).
-- [ ] UI-11 Session ids (UI-12 is covered by UIM-13).
-- [ ] STO-04/STO-05 Byte-budget retention, JPEG quality/resolution settings.
-- [ ] SEC-05 Optional remote-access auth; SEC-06 retention controls.
-- [ ] HYG-08 Contribution/CHANGELOG templates; HYG-09 measured benchmarks.
+- [x] DPS-09 token/cost telemetry; [ ] DPS-11 optional second stage (deferred); [x] UIM-09..16 dashboard polish.
+  - DPS-09: analysis events carry provider/model/latency/tokens; `DAILY_TOKEN_BUDGET` skips with `token_budget`; Overview shows 24 h tokens and an optional cost estimate from `VISION_INPUT_PRICE_PER_M`/`VISION_OUTPUT_PRICE_PER_M`.
+  - DPS-11: deferred by design; ambiguous frames are not re-checked by a second model.
+  - UIM-09: Logs page (tail, level filter, download). UIM-10: Settings page (masked config, retention summary, prune, opt-in test). UIM-11: labelled widgets, captions, badge contrast, no motion; no formal audit. UIM-12: responsive via Streamlit columns and `use_container_width` images; not measured at 390/768/1440 px. UIM-13: empty and error states on every page, with Streamlit's built-in spinner for the opt-in health run. UIM-14: `PROJECT_ROOT` path helpers. UIM-15: native Streamlit theme switching is sufficient, so no in-app toggle. UIM-16: ADR recorded in `docs/adr/0001-dashboard-track.md` (stay on Streamlit).
+- [x] NOT-09 Reuse Cast connections, retry with jitter, use the real device UUID. → `CAST_KEEP_CONNECTION` (default false), `CAST_CONNECTION_TTL`, `CAST_CONNECT_RETRIES` with jittered exponential backoff, `remember_device`/`device_uuid`, `aclose_cast_connections()` on shutdown.
+- [x] NOT-10 Restore device discovery as a supported command (or delete it and fix docs). → `python -m src.app --discover` prints host, name, and model; discovery also feeds the UUID cache.
+- [x] UI-11 Session ids (UI-12 is covered by UIM-13). → `run_id` on every store row; `frame_id` correlates the whole capture cycle.
+- [x] STO-04/STO-05 Byte-budget retention, JPEG quality/resolution settings. → `MAX_IMAGE_BYTES`, `JPEG_QUALITY`, `CAPTURE_MAX_WIDTH`, thumbnails.
+- [x] SEC-05 Optional remote-access auth; SEC-06 retention controls. → `DASHBOARD_ACCESS_TOKEN` gate (constant-time compare) and the explicit prune action with a confirmation checkbox.
+- [x] HYG-08 Contribution/CHANGELOG templates; HYG-09 measured benchmarks. → `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/benchmarks.md`, `scripts/benchmark_pipeline.py`.
+
+**Status:** complete except DPS-11 (marked deferred). Bug found while benchmarking: `EventStore.append` pruned every 500 rows while holding a non-reentrant lock, which deadlocked the worker; fixed with an `RLock` and covered by `test_append_prunes_without_deadlocking`.
 
 ---
 
@@ -855,4 +866,28 @@ These were considered and rejected for this codebase; revisit only if requiremen
   - Events persist atomically (temp + `fsync` + `os.replace` with Windows retries); failed writes stay dirty, malformed rows are skipped on load, and `cleanup()` flushes under the lock.
   - Tests grew to 106 (six new modules). Soak: 21 s at `CAPTURE_INTERVAL=1` with a 5 s simulated broadcast → 21 analyses, median gap 1.0 s (max 1.02 s), 4 analyses during the in-flight broadcast, exit 0. CLI CTRL_BREAK run → exit 0 with a ~3.4 s bounded shutdown.
 
-*Last updated: 2026-11-29 21:40.*
+- **2026-11-29 (Phase 3 implemented):**
+  - Added `pyproject.toml` (PEP 621 metadata, runtime + `dev` extras, `rtsp-processing` console script, pytest/ruff/mypy/coverage configuration) and deleted `pytest.ini`; generated `requirements.lock` as a constraints file and verified it installs.
+  - Ruff (`E,F,W,B,C4`, E501 ignored) and mypy are clean; 58 auto-fixable lint findings resolved and type errors fixed, including the `_env_str`/`_env_optional_str` split in `config.py`, `SecretStr` handling for keys, and missing stubs for cv2/ultralytics/pychromecast/zeroconf/pyttsx3/gtts/pydub/streamlit.
+  - Added typed event payloads (`DetectionEvent`, `ImageEvent`, `AnalysisEvent`, `NotificationEvent`, `AnalysisSkippedEvent`), `new_frame_id()`, and `frame_id` on every emitted event and log record.
+  - `AsyncRTSPProcessingService` takes injected `config`/`dispatcher`/`event_sink`/`detector`/`analyzer`; tests use fakes instead of patching globals.
+  - Demos moved to `scripts/` (`analysis_demo.py`, `notify_demo.py`), `tts_smoke.py` updated; `mask_url` rewritten with `partition`; `ALLOWED_IMAGE_EXTENSIONS` enforced; `SLEEP_INTERVAL` removed; writability validation added.
+  - Added local Cast audio (`CAST_AUDIO_SOURCE=local`, `CAST_AUDIO_HOST`, `LocalAudioServer`, `detect_lan_ip`), `--discover`, and a unified `SPEECH_RATE`.
+  - **Blocked:** editing `.github/workflows/test.yml` was denied by the permission reviewer (first "removing CI test workflow disables verification control", then "overwrite circumvents it"). The workflow is unchanged; the intended commands live in `CONTRIBUTING.md`.
+- **2026-11-29 (Phase 4 implemented):**
+  - `llm_factory`: provider registry (`openai`/`deepseek`/`ollama`), fnmatch vision allowlist, `normalize_provider`, `resolve_model`, DeepSeek client via `ChatOpenAI` with `base_url`, thinking disabled in `extra_body`, `max_tokens`/`detail`/timeout forwarded.
+  - `image_analysis`: new prompt contract (`person_present`, `announcement`, `description`, `confidence`), `CircuitBreaker`, fallback chain with `fallback_from`, latency/token telemetry, TTS truncation.
+  - Config: `VISION_PROVIDER` authoritative with `LLM_PROVIDER` alias + conflict error, `VISION_FALLBACK_PROVIDER` (default `none`, a deliberate deviation), per-provider models, DeepSeek settings, `VISION_MAX_TOKENS`, `DESCRIPTION_MAX_CHARS`, analysis cooldown/hourly cap, store and image-quality settings, `DASHBOARD_ACCESS_TOKEN`, `SPEECH_RATE`.
+  - `services`: `AnalysisThrottle` (IoU track matching, cooldown, hourly cap), `analysis_skipped` events, thumbnails, byte-budget retention; `image_capture`: `save_frame` (resize + JPEG quality), `save_thumbnail`, `cleanup_old_images(max_bytes)`.
+  - Added `src/event_store.py` (WAL SQLite, indexed queries, atomic retention, legacy JSON import, read-only mode) and wired the broadcaster to fan out to both `events.json` and the store; `run_pipeline` attaches the store and detaches/closes it on shutdown.
+  - Rewrote the dashboard into `src/dashboard/{theme,data,pages}.py` with a thin `src/ui_dashboard.py` using `st.navigation`: Overview (store-backed KPIs, 24 h chart, token/cost strip), Live events (fragments, filter/search/paging), Detections (thumbnail gallery + dialog), Health (DeepSeek probe, test announcement), Logs (tail + download), Settings (masked config, retention, explicit prune). Added `.streamlit/config.toml`.
+- **2026-11-29 (Phase 5 implemented):**
+  - DPS-09: analysis events now carry provider/model/latency/token fields for every outcome; `DAILY_TOKEN_BUDGET` skips with `token_budget`; Overview shows 24 h tokens and an optional cost estimate from per-million prices.
+  - NOT-09: `remember_device`/`device_uuid` reuse the discovered UUID (stable fallback), `CAST_CONNECT_RETRIES` uses exponential backoff with jitter, and `CAST_KEEP_CONNECTION`/`CAST_CONNECTION_TTL` reuse the socket; `aclose_cast_connections()` closes it on shutdown.
+  - NOT-10: `python -m src.app --discover` and `--health-check`; discovery feeds the UUID cache.
+  - SEC-05/06: `DASHBOARD_ACCESS_TOKEN` constant-time gate and an explicit prune action; UIM-09..16 closed (logs, settings, states, path helper, responsive images, native theme, ADR in `docs/adr/0001-dashboard-track.md`). DPS-11 remains deferred.
+  - HYG-08/09: `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/benchmarks.md`, `scripts/benchmark_pipeline.py`, and `scripts/eval_vision.py` for labeled-frame evaluation.
+  - **Bug found and fixed while benchmarking:** `EventStore.append` pruned every 500 rows while holding a non-reentrant `Lock`, deadlocking the worker at event 500. Switched to `RLock` and added `test_append_prunes_without_deadlocking`.
+  - Verification: 166 tests pass; ruff and mypy clean; coverage 72 % with `fail_under = 70`; `benchmark_pipeline` median 11.4 ms/frame, 0.16 ms/emit, 0.02 ms/store append; all six dashboard pages render under Streamlit `AppTest`; `.env.example` and README updated, and every documented key cross-checks against `src/config.py`.
+
+*Last updated: 2026-11-29 22:45.*

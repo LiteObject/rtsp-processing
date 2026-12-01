@@ -3,6 +3,7 @@
 import asyncio
 import os
 import time
+from datetime import date
 
 import numpy as np
 import pytest
@@ -17,8 +18,9 @@ class RecordingBroadcaster:
     def __init__(self):
         self.events = []
 
-    def emit(self, event_type, data):
-        self.events.append((EventType(event_type).value, data))
+    def emit(self, event_type, data, frame_id=None):
+        self.events.append(
+            (EventType(event_type).value, data, frame_id))
 
     def get_recent_events(self, limit=50):
         return []
@@ -42,11 +44,11 @@ class RecordingDispatcher:
 
 
 @pytest.fixture
-def service(configured, monkeypatch):
-    monkeypatch.setattr(services, "NotificationDispatcher", RecordingDispatcher)
+def service(configured):
     recorder = RecordingBroadcaster()
-    monkeypatch.setattr(services, "broadcaster", recorder)
-    return services.AsyncRTSPProcessingService(), recorder
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    return processing, recorder
 
 
 def _frame():
@@ -54,15 +56,14 @@ def _frame():
 
 
 def _events_of(recorder, event_type, status=None):
-    return [data for kind, data in recorder.events
+    return [data for kind, data, _frame_id in recorder.events
             if kind == event_type and (status is None or data.get("status") == status)]
 
 
 @pytest.mark.anyio
 async def test_yolo_rejection_emits_detection_event(service, monkeypatch):
     processing, recorder = service
-    monkeypatch.setattr(services, "person_detected_yolov8_frame",
-                        lambda *a, **k: False)
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: False)
 
     assert await processing.process_frame_async(_frame()) is False
     assert _events_of(recorder, "detection", "no_person")
@@ -71,15 +72,14 @@ async def test_yolo_rejection_emits_detection_event(service, monkeypatch):
 @pytest.mark.anyio
 async def test_analysis_error_keeps_image(service, monkeypatch):
     processing, recorder = service
-    monkeypatch.setattr(services, "person_detected_yolov8_frame",
-                        lambda *a, **k: True)
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
 
     async def failing_analysis(*args, **kwargs):
         return {"person_present": None,
                 "description": "Analysis failed: boom",
                 "status": "error"}
 
-    monkeypatch.setattr(services, "analyze_image_async", failing_analysis)
+    monkeypatch.setattr(processing, "_analyzer", failing_analysis)
 
     assert await processing.process_frame_async(_frame()) is False
 
@@ -92,15 +92,14 @@ async def test_analysis_error_keeps_image(service, monkeypatch):
 @pytest.mark.anyio
 async def test_unconfirmed_person_removes_image(service, monkeypatch):
     processing, recorder = service
-    monkeypatch.setattr(services, "person_detected_yolov8_frame",
-                        lambda *a, **k: True)
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
 
     async def no_person(*args, **kwargs):
         return {"person_present": False,
                 "description": "No person detected.",
                 "status": "no_person"}
 
-    monkeypatch.setattr(services, "analyze_image_async", no_person)
+    monkeypatch.setattr(processing, "_analyzer", no_person)
 
     assert await processing.process_frame_async(_frame()) is False
 
@@ -112,15 +111,14 @@ async def test_unconfirmed_person_removes_image(service, monkeypatch):
 @pytest.mark.anyio
 async def test_confirmed_person_renames_image_and_notifies(service, monkeypatch):
     processing, recorder = service
-    monkeypatch.setattr(services, "person_detected_yolov8_frame",
-                        lambda *a, **k: True)
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
 
     async def person(*args, **kwargs):
         return {"person_present": True,
                 "description": "Person at the door.",
                 "status": "person"}
 
-    monkeypatch.setattr(services, "analyze_image_async", person)
+    monkeypatch.setattr(processing, "_analyzer", person)
 
     assert await processing.process_frame_async(_frame()) is True
     await processing.drain_notifications()
@@ -138,10 +136,32 @@ async def test_confirmed_person_renames_image_and_notifies(service, monkeypatch)
 
 
 @pytest.mark.anyio
+async def test_repeated_track_is_throttled(service, monkeypatch):
+    processing, recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True,
+                "status": "person",
+                "announcement": "Someone is at the door.",
+                "description": "Someone is at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    processing._throttle = services.AnalysisThrottle(60, 60)
+
+    assert await processing.process_frame_async(_frame()) is True
+    assert await processing.process_frame_async(_frame()) is False
+    await processing.drain_notifications()
+
+    skipped = _events_of(recorder, "analysis_skipped")
+    assert skipped
+    assert skipped[-1]["reason"] == "cooldown"
+
+
+@pytest.mark.anyio
 async def test_slow_notification_does_not_hold_the_frame_task(service, monkeypatch):
     processing, _recorder = service
-    monkeypatch.setattr(services, "person_detected_yolov8_frame",
-                        lambda *a, **k: True)
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
 
     async def person(*args, **kwargs):
         return {"person_present": True,
@@ -160,7 +180,7 @@ async def test_slow_notification_does_not_hold_the_frame_task(service, monkeypat
         def cleanup(self):
             pass
 
-    monkeypatch.setattr(services, "analyze_image_async", person)
+    monkeypatch.setattr(processing, "_analyzer", person)
     processing.dispatcher = SlowDispatcher()
 
     started = time.monotonic()
@@ -171,3 +191,54 @@ async def test_slow_notification_does_not_hold_the_frame_task(service, monkeypat
     assert processing._notification_tasks, "announcement was not scheduled"
 
     await processing.aclose()
+
+
+@pytest.mark.anyio
+async def test_completed_analysis_emits_token_telemetry(service, monkeypatch):
+    processing, recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"status": "person", "description": "Someone at the door.",
+                "announcement": "Someone at the door.", "provider": "deepseek",
+                "model": "deepseek-flash", "latency_ms": 120.0,
+                "input_tokens": 300, "output_tokens": 20}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    analysis = _events_of(recorder, "analysis")[-1]
+    assert analysis["status"] == "completed"
+    assert analysis["provider"] == "deepseek"
+    assert analysis["input_tokens"] == 300
+    assert processing._tokens_used_today == 320
+
+
+@pytest.mark.anyio
+async def test_token_budget_skips_further_analyses(service, monkeypatch):
+    processing, recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+    monkeypatch.setattr(processing.config, "DAILY_TOKEN_BUDGET", 1000)
+    processing._token_day = date.today()
+    processing._tokens_used_today = 1000
+
+    async def person(*args, **kwargs):  # pragma: no cover - must not run
+        raise AssertionError("analysis ran past the token budget")
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is False
+    skipped = _events_of(recorder, "analysis_skipped")[-1]
+    assert skipped["reason"] == "token_budget"
+
+
+def test_token_budget_resets_on_a_new_day(service):
+    processing, _recorder = service
+    processing.config.DAILY_TOKEN_BUDGET = 500
+    processing._token_day = date(2020, 1, 1)
+    processing._tokens_used_today = 500
+
+    assert processing._within_token_budget() is True
+    assert processing._tokens_used_today == 0

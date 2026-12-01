@@ -25,7 +25,15 @@ def main() -> None:
     print("Available TTS methods:", [m.value for m in tts.get_available_methods()])
     best = tts.get_best_method()
     print("Best method for this platform:", best.value if best else "None")
-    tts.test_all_engines()
+
+    for method in tts.get_available_methods():
+        path = tts.generate("Testing TTS engine", method, 1.5)
+        print(f"{method.value}: {'generated ' + path if path else 'failed'}")
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

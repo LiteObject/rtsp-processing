@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -17,6 +18,8 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from .config import Config
+from .event_broadcaster import broadcaster
+from .event_store import EventStore
 from .health_checks import run_health_checks
 from .services import AsyncRTSPProcessingService
 from .stream_reader import RTSPStreamReader
@@ -54,6 +57,7 @@ def print_config_summary():
     print(f"  Max Concurrent     : {Config.MAX_CONCURRENT_TASKS} frames")
     print(f"  LLM Timeout        : {Config.LLM_TIMEOUT} seconds")
     print(f"  Max Images         : {Config.MAX_IMAGES} images")
+    print(f"  Event Store        : {Config.EVENT_STORE_PATH}")
 
     # Format broadcast volume with percentage
     volume_percent = int(Config.BROADCAST_VOLUME * 100)
@@ -64,14 +68,19 @@ def print_config_summary():
 
 
 def mask_url(url):
-    """Mask sensitive parts of URL."""
-    if url and '@' in url:
-        parts = url.split('@')
-        if ':' in parts[0]:
-            masked = parts[0].split(':')
-            if len(masked) >= 3:  # protocol://user:pass
-                return f"{masked[0]}://{masked[1].split('//')[1]}:***@{parts[1]}"
-    return url[:25] + "..." if url and len(url) > 25 else url
+    """Mask the password in a stream URL, if one is present."""
+    if not url:
+        return url
+    if "@" not in url:
+        return url if len(url) <= 40 else url[:37] + "..."
+
+    prefix, _, rest = url.partition("://")
+    userinfo, _, host = rest.rpartition("@")
+    if not host:
+        return "***"
+    username = userinfo.split(":", 1)[0] if ":" in userinfo else ""
+    masked = f"{username}:***@{host}" if username else f"***@{host}"
+    return f"{prefix}://{masked}"
 
 
 def mask_key(key):
@@ -172,8 +181,27 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
         LOGGER.error("Configuration invalid: %s", exc)
         return 1
 
+    rtsp_url = service.config.RTSP_URL
+    if not rtsp_url:
+        LOGGER.error("RTSP_URL is required")
+        return 1
+
+    store = None
+    try:
+        store = EventStore(
+            Config.EVENT_STORE_PATH,
+            retention_days=Config.EVENTS_RETENTION_DAYS,
+            max_rows=Config.EVENTS_MAX_ROWS,
+        )
+        broadcaster.attach_store(store)
+        LOGGER.info("Event store ready at %s", Config.EVENT_STORE_PATH)
+    except (sqlite3.Error, OSError) as exc:
+        LOGGER.error(
+            "Event store unavailable (%s); continuing with events.json only", exc)
+        store = None
+
     reader = RTSPStreamReader(
-        service.config.RTSP_URL,
+        rtsp_url,
         open_timeout=service.config.RTSP_TIMEOUT,
     ).start()
     interval = service.config.CAPTURE_INTERVAL
@@ -227,6 +255,9 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
         if active:
             await asyncio.gather(*active, return_exceptions=True)
         await service.aclose()
+        if store is not None:
+            broadcaster.detach_store()
+            store.close()
         LOGGER.info("Capture loop stopped")
 
     return 0
@@ -293,9 +324,33 @@ def main() -> None:
                         help='Launch with Streamlit GUI only (no background processing)')
     parser.add_argument('--with-ui', action='store_true',
                         help='Launch background processing WITH Streamlit GUI')
+    parser.add_argument('--discover', action='store_true',
+                        help='List Chromecast devices on the LAN and exit')
+    parser.add_argument('--health-check', action='store_true',
+                        help='Run dependency health checks and exit')
     args = parser.parse_args()
 
     configure_logging()
+
+    if args.discover:
+        from .google_broadcast import discover_all_chromecasts_async
+
+        devices = asyncio.run(discover_all_chromecasts_async())
+        if not devices:
+            print("No Chromecast devices found.")
+            sys.exit(1)
+        for host, cast in sorted(devices.items()):
+            info = cast.cast_info
+            print(f"{host}\t{info.friendly_name}\t{info.model_name}")
+        return
+
+    if args.health_check:
+        print_config_summary()
+        validate_config_or_exit()
+        results = asyncio.run(run_health_checks())
+        for name, healthy in results.items():
+            print(f"{'OK  ' if healthy else 'FAIL'} {name}")
+        sys.exit(0 if all(results.values()) else 1)
 
     if args.ui:
         LOGGER.info("Launching UI dashboard only (no background processing)...")

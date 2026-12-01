@@ -6,26 +6,28 @@
 Async system that captures images from RTSP video streams, analyzes them for human presence using a vision LLM, and broadcasts messages to Google Hub devices when people are detected.
 
 ## Features
-- **Async/await pipeline** with concurrent frame processing
-- **RTSP stream capture** with automatic resource cleanup
-- **Two-stage detection** — YOLO for fast screening, then an LLM for detailed analysis
-- **Cost optimization** — the LLM only runs when YOLO detects a person
-- **LLM providers** — OpenAI and Ollama, selected with `LLM_PROVIDER`; the default model per provider comes from `src/llm_factory.py`
+- **Async/await pipeline** with concurrent frame processing on a monotonic cadence
+- **Persistent RTSP reader** — one background connection with bounded open and reconnect backoff
+- **Two-stage detection** — YOLO for fast screening, then a vision LLM for confirmation and description
+- **Vision providers** — DeepSeek (default), OpenAI, and Ollama, selected with `VISION_PROVIDER`; model-level vision allowlist and an optional explicit fallback provider
+- **Spoken announcements** — a short `announcement` goes to TTS, the longer `description` stays on the event
+- **Cost controls** — per-track cooldown, hourly cap, `analysis_skipped` events, daily token budget, token counts and an optional cost estimate
 - **Notification dispatch** — one async API (`await dispatcher.notify(...)`) that fans out to local speakers and the Google Hub concurrently; a blocking `dispatch()` adapter remains for scripts
 - **Cross-platform TTS** — local speakers via pyttsx3, with gTTS as an alternate engine
-- **Google Hub/Chromecast broadcasting**
+- **Google Hub/Chromecast broadcasting** — bounded by `CHROMECAST_TIMEOUT`, with optional connection reuse and jittered connect retries
 - **Duplicate filtering** — suppresses identical notifications within 5 seconds
-- **Health checks** for external dependencies on startup
-- **Input validation** and consistent logging
-- **Context managers** for proper resource management
-- **Streamlit dashboard** for near-real-time monitoring
+- **Health checks** for external dependencies, including a zero-token DeepSeek probe
+- **SQLite event store** — WAL-mode `events.db` with retention, plus `events.json` for compatibility
+- **Streamlit dashboard** — six pages with auto-refreshing fragments, gallery, health probe, log tail, and masked settings
+- **Privacy controls** — `VISION_FALLBACK_PROVIDER=none`, `detail: low`, local-only Ollama mode, and `CAST_AUDIO_SOURCE=local`
+- **Packaging and quality gates** — `pyproject.toml`, `rtsp-processing` console script, ruff, mypy, pytest, coverage
 
 ## Requirements
 - Python 3.11+
 - RTSP-compatible camera or stream
 - Google Hub or Chromecast device on the same network, only when `NOTIFICATION_TARGET` is `google_hub` or `both`
 - **Local speakers** for TTS notifications (optional)
-- **LLM provider**: an OpenAI API key, or a reachable [Ollama](https://ollama.com/) host such as `llama3.2-vision`, selected with `LLM_PROVIDER`
+- **LLM provider**: a DeepSeek or OpenAI API key, or a reachable [Ollama](https://ollama.com/) host such as `llama3.2-vision`, selected with `VISION_PROVIDER`
 
 ### Python Packages
 Install runtime dependencies with:
@@ -33,12 +35,21 @@ Install runtime dependencies with:
 pip install -r requirements.txt
 ```
 
-Install test tooling as well with:
+Install the tooling used by the checks with:
 ```sh
 pip install -r requirements-dev.txt
 ```
 
-`requirements.txt` lists only direct runtime imports. The YOLOv8 weights (`yolov8n.pt`) are downloaded by Ultralytics on first use; they are not stored in the repository.
+The project is also installable as a package, which adds the `rtsp-processing`
+console command:
+```sh
+pip install -e ".[dev]"
+```
+
+`requirements.txt` lists only direct runtime imports. `requirements.lock` is an
+optional constraints file for reproducible installs. The YOLOv8 weights
+(`yolov8n.pt`) are downloaded by Ultralytics on first use; they are not stored in
+the repository.
 
 **Key dependencies:**
 - `ultralytics` — YOLOv8 object detection (downloads model weights on first run)
@@ -50,12 +61,20 @@ pip install -r requirements-dev.txt
 - `aiohttp`, `python-dotenv` — health checks and configuration
 
 ### Running Unit Tests
-Unit tests are provided in the `tests/` directory and use `pytest`.
+Unit tests live in `tests/` and use `pytest`, including async tests and an
+end-to-end pipeline test with fake camera/model/Cast dependencies.
 
-Install the test tooling and run all tests:
 ```sh
 pip install -r requirements-dev.txt
 pytest
+```
+
+Run the same gates the maintainers use:
+
+```sh
+pytest -q --cov=src --cov-report=term-missing
+ruff check src tests scripts
+mypy
 ```
 
 To run a specific test file:
@@ -74,46 +93,65 @@ Copy `.env.example` to `.env` and configure:
 RTSP_URL=rtsp://username:password@192.168.1.100/stream
 GOOGLE_DEVICE_IP=192.168.1.200   # only for google_hub/both targets
 
-# LLM Provider (openai or ollama)
-OPENAI_API_KEY=your_openai_api_key_here
-LLM_PROVIDER=openai
-OLLAMA_HOST=http://localhost:11434   # used when LLM_PROVIDER=ollama
+# Vision provider: openai | deepseek | ollama
+VISION_PROVIDER=deepseek
+VISION_FALLBACK_PROVIDER=none    # frames never go to an unconfigured provider
+DEEPSEEK_API_KEY=your_deepseek_api_key_here
+DEEPSEEK_MODEL=deepseek-flash    # deepseek-flash accepts images
+DEEPSEEK_IMAGE_DETAIL=low
+DEEPSEEK_THINKING=disabled
 
 # Optional
 IMAGES_DIR=images
 MAX_IMAGES=100          # captures older than this are pruned automatically
+MAX_IMAGE_BYTES=524288000
+JPEG_QUALITY=90
 MAX_CONCURRENT_TASKS=5  # frame tasks allowed in flight at once
 CAPTURE_INTERVAL=10
-LLM_TIMEOUT=30
+ANALYSIS_COOLDOWN_SECONDS=60
+MAX_ANALYSES_PER_HOUR=60
+DAILY_TOKEN_BUDGET=0    # 0 = unlimited
+EVENT_STORE_PATH=events.db
+EVENTS_RETENTION_DAYS=30
+DASHBOARD_ACCESS_TOKEN= # set before exposing the dashboard beyond localhost
+CAST_AUDIO_SOURCE=google_tts  # or local to keep speech on the LAN
 ```
 
-`python -m src.app` validates the configuration first and exits with status 1 listing every problem, instead of failing later inside the pipeline. `--ui` only reads `events.json`, so it starts without a complete pipeline configuration.
+`.env.example` documents every setting with its default.
+
+`python -m src.app` validates the configuration first and exits with status 1 listing every problem, instead of failing later inside the pipeline. `--ui` only needs enough configuration to read the event store, so it starts without a complete pipeline configuration.
 
 ### Config Class
 All settings are centralized in `src/config.py` with validation and defaults.
 
 ## Event Broadcasting System
 
-The pipeline emits events for detections, images, analysis, and notifications. The background worker writes them to `events.json`, and the Streamlit dashboard reads that file to show recent activity.
+The pipeline emits events for detections, images, analysis, and notifications.
+The background worker appends them to a SQLite store (`events.db`) and keeps
+writing `events.json` for compatibility. The Streamlit dashboard reads the store
+read-only and falls back to `events.json` when the store is not available yet.
 
 ### Behaviour
-- **Cross-process view**: the dashboard reads the file written by the background service.
-- **Batched persistence**: events are written at most every 2 seconds, not per event.
+- **Cross-process view**: the worker appends; the dashboard reads the same file in WAL mode.
+- **Batched JSON**: `events.json` is written at most every 2 seconds, not per event.
+- **Durable store**: `events.db` gets one row per event, indexed by time and type.
 - **Bounded window**: the in-memory buffer keeps the last 100 events.
+- **Retention**: events older than `EVENTS_RETENTION_DAYS` or beyond `EVENTS_MAX_ROWS` are pruned at startup, every 500 appends, and on demand from the dashboard.
 - **Graceful shutdown**: a pending write is flushed during cleanup.
-- **Atomic persistence**: each write goes to a temporary file and is swapped in with `os.replace`, so a reader never sees half a document. Writes are still batched and last-writer-wins across processes.
+- **Atomic persistence**: each JSON write goes to a temporary file and is swapped in with `os.replace`, so a reader never sees half a document.
 
 ### Event Types
 All events are written through `src/event_schema.py`, so producers and readers share one vocabulary:
 - **Detection events** (`detection`) — YOLO results, LLM confirmations, person status
 - **Image events** (`image`) — captured files, referenced by the `path` field
-- **Analysis events** (`analysis`) — AI descriptions, including failed or inconclusive calls (`status: "error"`)
+- **Analysis events** (`analysis`) — vision results with provider, model, latency, fallback source, and token counts
 - **Notification events** (`notification`) — TTS and Google Hub results, plus the confirmed image path
+- **Skipped-analysis events** (`analysis_skipped`) — why the vision call did not run (`cooldown`, `hourly_cap`, `token_budget`)
 
 Read event payloads with `get_image_path(data)` rather than reading `path` directly; it also understands the `filepath` key written by older versions.
 
 ### Usage
-Events are emitted automatically; no manual intervention is needed. The dashboard polls the file and reloads when the event count or latest timestamp changes.
+Events are emitted automatically; no manual intervention is needed. The dashboard polls the store every two seconds in fragments, so only the live sections refresh.
 
 ## Usage
 
@@ -134,16 +172,28 @@ python -m src.app --ui
 python -m src.app --with-ui
 ```
 
+**Discover Cast devices**
+```bash
+python -m src.app --discover
+```
+
+**Run dependency health checks and exit**
+```bash
+python -m src.app --health-check
+```
+
 **What it does:**
-- Runs health checks concurrently for the RTSP stream, the configured LLM provider, and the Chromecast port
-- Captures frames from a persistent RTSP reader (background thread, reconnect with backoff)
+- Runs health checks concurrently for the RTSP stream, the configured vision provider, and the Chromecast port
+- Captures frames from a persistent RTSP reader (background thread, bounded open, reconnect with backoff)
 - Schedules frame processing as asyncio tasks (up to `MAX_CONCURRENT_TASKS` in flight) on a monotonic cadence
 - Uses YOLO for the person gate in a worker thread, then the configured vision model for confirmation and description
-- Broadcasts to the configured notification targets when a person is confirmed
+- Applies the per-track cooldown, hourly cap, and daily token budget before spending a provider call
+- Broadcasts the short `announcement` to the configured notification targets when a person is confirmed
+- Appends every step to `events.db` (and `events.json`)
 - **With UI**: dashboard at http://localhost:8501
 - **`--with-ui`**: runs background processing and the dashboard in one command
 
-Captures are kept up to `MAX_IMAGES`; the oldest files are pruned before each new capture is written. Images that fail analysis are kept so the failure can be inspected, and images the model rejects are removed.
+Captures are kept up to `MAX_IMAGES` and `MAX_IMAGE_BYTES`; the oldest files are pruned before each new capture is written. Images that fail analysis are kept so the failure can be inspected, and images the model rejects are removed.
 
 ### 2. Notification System
 
@@ -183,7 +233,7 @@ dispatcher.dispatch("Same message")   # Within 5 seconds: skipped
 ```
 
 #### TTS behaviour
-- **Rate**: pyttsx3 is driven at `200 × speed` WPM; the local notification provider uses `speed=2.0` (~400 WPM).
+- **Rate**: one setting, `SPEECH_RATE`, drives both local pyttsx3 word rate (`200 × SPEECH_RATE` WPM) and the Cast TTS URL speed.
 - **Engines**: pyttsx3 (local) and gTTS (network) are available; the best engine is chosen per platform.
 - **Threads**: pyttsx3 engines are created per worker thread and generation is serialized, so concurrent announcements cannot corrupt each other's audio.
 - **Playback**: the default player via `os.startfile` on Windows, `afplay` on macOS, `aplay` on Linux.
@@ -196,7 +246,10 @@ python -m src.notification_dispatcher --test
 This sends a demo announcement and, with `--test`, a test message to every configured provider.
 
 ### 3. Discover Google Devices
-Device discovery is implemented as `discover_all_chromecasts_async()` in `src/google_broadcast.py`. A supported command-line entry point is not available yet; this is tracked in `IMPROVEMENT_PLAN.md` (NOT-10).
+```sh
+python -m src.app --discover
+```
+It prints `host`, friendly name, and model for each Chromecast on the LAN. Discovery remembers the real device UUID, which is reused by later broadcasts when `CAST_KEEP_CONNECTION=true`.
 
 ### 4. Manual Image Capture
 Capture a single image using `RTSP_URL` from `.env`:
@@ -220,26 +273,24 @@ python -m src.app --ui
 
 **Option 2: Direct Streamlit (from project root)**
 ```sh
-streamlit run src/ui_dashboard.py
-```
-
-**Option 3: Using standalone runner**
-```sh
-streamlit run run_ui.py
+python -m streamlit run src/ui_dashboard.py
 ```
 
 **Dashboard Features:**
-- 📊 **Metrics** — counts over the last 100 events (detections, confirmed persons, images, notification success)
-- 🖥️ **System Status** — event system, background service, and last detection
-- 📸 **Image Gallery** — latest captures (full-size JPEGs; thumbnails are planned)
-- 📋 **Event Stream** — recent detection, image, and notification events
-- 🔄 **Auto-refresh** — the page reloads when new events appear, otherwise every 3 seconds
-- 🎨 **Styling** — custom CSS applied to Streamlit widgets
+- 📊 **Overview** — confirmed persons, captures, notifications, 24 h event count, 24 h activity chart, latest capture, provider strip, and 24 h token/cost telemetry
+- 📡 **Live events** — filter by type, search payloads, page through history, pause, with auto-refreshing fragments
+- 📸 **Detections** — thumbnail gallery with a modal detail view showing the announcement, size, and time; full-size images
+- 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
+- 📋 **Logs** — tail with level filter and download
+- ⚙️ **Settings** — masked configuration, data-handling notes, retention summary, and an explicit prune action
+- 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
+- 🎨 **Theme** — configured in `.streamlit/config.toml` with status badges from `src/dashboard/theme.py`
 
 **UI notes:**
-- The page uses a full browser reload rather than in-place updates.
-- Metrics are windowed to the last 100 events, not lifetime totals.
-- Counters and layout improvements are tracked in `IMPROVEMENT_PLAN.md` (§5.2).
+- Metrics come from the SQLite store, so they are lifetime and 24 h totals rather than a 100-event window.
+- The dashboard opens the store read-only. If `events.db` does not exist yet, it falls back to `events.json` and shows a warning.
+- Set `DASHBOARD_ACCESS_TOKEN` before exposing the dashboard beyond localhost; the page then requires the token before rendering.
+- Pruning from the Settings page permanently deletes old events and captures, so it is behind an explicit confirmation checkbox.
 
 Access at: http://localhost:8501 (or custom port if specified)
 
@@ -261,11 +312,12 @@ sequenceDiagram
     MainLoop->>MainLoop: asyncio.create_task(process_frame)
     
     par Frame task
-        MainLoop->>YOLOv8: person_detected_yolov8 (worker thread)
+        MainLoop->>YOLOv8: person boxes (worker thread)
         alt Person detected
+            MainLoop->>MainLoop: cooldown / hourly cap / token budget
             MainLoop->>VisionLLM: analyze_image_async(image)
-            VisionLLM-->>MainLoop: {person_present, description}
-            MainLoop->>Notifier: await notify(message) [background task]
+            VisionLLM-->>MainLoop: {person_present, announcement, description}
+            MainLoop->>Notifier: await notify(announcement) [background task]
             Notifier->>GoogleHub: send_message_to_google_hub_async()
         else No person
             MainLoop->>MainLoop: cleanup_image()
@@ -277,37 +329,45 @@ sequenceDiagram
 - A persistent reader thread owns the RTSP connection and publishes the newest frame; the event loop never opens the stream.
 - Frame processing is scheduled as asyncio tasks (up to `MAX_CONCURRENT_TASKS`, default five); the schedule is driven by a monotonic deadline, so cadence does not drift by the capture duration.
 - YOLO runs in a worker thread, health checks run concurrently, and announcements run as trackable background tasks so a long broadcast cannot occupy a frame slot.
-- The dashboard polls the event file for updates; writes are atomic.
-- The LLM call is bounded by `LLM_TIMEOUT` and retries with exponential backoff.
+- The dashboard reads the SQLite store in fragments; the worker also keeps `events.json` for compatibility.
+- The LLM call is bounded by `LLM_TIMEOUT` and retries with exponential backoff; a provider failure trips a circuit breaker and can fall back to `VISION_FALLBACK_PROVIDER`.
 - SIGINT/SIGTERM/SIGHUP (and SIGBREAK on Windows) request a graceful shutdown.
 
 ## File Overview
 
 ### Core Modules
-- `src/app.py` — CLI entry point and the single capture loop
-- `src/stream_reader.py` — Persistent RTSP reader with reconnect/backoff
-- `src/services.py` — AsyncRTSPProcessingService for pipeline orchestration
-- `src/image_capture.py` — RTSP capture with a context manager
-- `src/image_analysis.py` — Async LangChain vision analysis
-- `src/computer_vision.py` — YOLOv8 person detection
+- `src/app.py` — CLI entry point (`--ui`, `--with-ui`, `--discover`, `--health-check`) and the single capture loop
+- `src/stream_reader.py` — Persistent RTSP reader with bounded open and reconnect/backoff
+- `src/services.py` — AsyncRTSPProcessingService: pipeline orchestration, throttling, announcements
+- `src/image_capture.py` — RTSP capture, JPEG quality/resize, thumbnails, retention
+- `src/image_analysis.py` — Vision prompt, JSON contract, fallback chain, circuit breaker
+- `src/computer_vision.py` — YOLOv8 person boxes
 - `src/notification_dispatcher.py` — Local speaker and Google Hub dispatch
 - `src/tts_service.py` — pyttsx3/gTTS engine wrapper
-- `src/event_broadcaster.py` — Event buffer and `events.json` persistence
-- `src/event_schema.py` — Shared event types and payload helpers
-- `src/ui_dashboard.py` — Streamlit dashboard
+- `src/event_broadcaster.py` — Event fan-out to `events.json` and SQLite
+- `src/event_store.py` — SQLite schema, queries, retention, read-only mode
+- `src/event_schema.py` — Shared event types, typed payloads, payload helpers
+- `src/dashboard/` — Theme, data helpers, and page renderers
+- `src/ui_dashboard.py` — Thin Streamlit navigation entry point
 
 ### Infrastructure
-- `src/config.py` — Centralized configuration with validation
-- `src/health_checks.py` — Startup dependency validation
+- `src/config.py` — Centralized configuration with aggregated validation
+- `src/health_checks.py` — Startup dependency validation, including the DeepSeek probe
 - `src/context_managers.py` — Resource cleanup
-- `src/google_broadcast.py` — Chromecast/Google Hub messaging and discovery
-- `src/llm_factory.py` — LangChain model factory
+- `src/google_broadcast.py` — Chromecast/Google Hub messaging, discovery, connection reuse
+- `src/llm_factory.py` — Provider registry, vision allowlist, DeepSeek/OpenAI/Ollama clients
 
 ### Configuration and tooling
+- `pyproject.toml` — Metadata, dependencies, pytest/ruff/mypy/coverage configuration
 - `requirements.txt` — direct runtime dependencies
-- `requirements-dev.txt` — runtime dependencies plus pytest
-- `.env.example` — environment configuration template
-- `scripts/tts_smoke.py` — manual TTS smoke test
+- `requirements-dev.txt` — runtime dependencies plus test/lint tooling
+- `requirements.lock` — optional constraints for reproducible installs
+- `.env.example` — environment configuration template (every setting)
+- `.streamlit/config.toml` — dashboard theme
+- `scripts/analysis_demo.py`, `scripts/notify_demo.py`, `scripts/tts_smoke.py` — manual demos
+- `scripts/eval_vision.py` — labeled-frame quality evaluation for the vision stage
+- `scripts/benchmark_pipeline.py` — local overhead benchmark
+- `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/benchmarks.md` — contribution guide, history, measured numbers
 
 ## Performance & Monitoring
 
@@ -321,25 +381,31 @@ python -c "import logging; logging.basicConfig(level=logging.DEBUG)" -m src.app
 ### Current behaviour
 - **Capture cadence**: one frame per `CAPTURE_INTERVAL` scheduled against a monotonic deadline; a slow frame skips missed slots instead of bursting, and a frame the reader has not replaced is not analysed twice.
 - **Concurrency**: up to `MAX_CONCURRENT_TASKS` frame tasks in flight; YOLO, health checks, and announcements do not block the event loop.
-- **Event persistence**: written atomically every 2 seconds, last 100 events retained.
+- **Event persistence**: `events.db` row per event in WAL mode; `events.json` written atomically every 2 seconds with the last 100 events retained.
+- **Retention**: events pruned by age (`EVENTS_RETENTION_DAYS`) and row cap (`EVENTS_MAX_ROWS`); captures by count and byte budget.
 - **Notifications**: one async dispatcher; duplicate `(message, target)` pairs are suppressed for 5 seconds, and a broadcast never holds a frame slot.
-- **Retries**: the LLM call is bounded by `LLM_TIMEOUT` and retries with exponential backoff; Google Cast calls are bounded by `CHROMECAST_TIMEOUT`.
+- **Retries**: the LLM call is bounded by `LLM_TIMEOUT` and retries with exponential backoff; Google Cast calls are bounded by `CHROMECAST_TIMEOUT` and connect retries use jitter.
 - **Health checks**: run concurrently at startup; failures are logged but do not stop the app.
-- **Resource management**: the reader reconnects with exponential backoff and is stopped on shutdown.
-- **Logging**: plain-text logs rotate at 10 MB, five backups.
+- **Resource management**: the reader reconnects with exponential backoff and is stopped on shutdown; reused Cast connections are closed on `aclose()`.
+- **Logging**: plain-text logs rotate at 10 MB, five backups, and carry a `frame_id` for correlation.
 
-Measured performance and the remaining bottlenecks are tracked in `IMPROVEMENT_PLAN.md`.
+Measured overhead (fake detector/analyzer, Python 3.11 on Windows): ~11 ms per
+frame task, ~0.16 ms per emitted event, ~0.02 ms per SQLite append. See
+[docs/benchmarks.md](docs/benchmarks.md) for the full table, the Phase 2 soak
+results, and the command to reproduce them.
 
 ## Contributing
 
-Contributions are welcome! Please open an issue or submit a pull request on GitHub.
-For major changes, please open an issue first to discuss what you would like to change.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup,
+the local checks (pytest, ruff, mypy, coverage), the code layout, and the
+privacy rules that apply to frames and announcements.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/YourFeature`)
-3. Commit your changes (`git commit -am 'Add new feature'`)
-4. Push to the branch (`git push origin feature/YourFeature`)
-5. Open a pull request
+3. Run `pytest -q`, `ruff check src tests scripts`, and `mypy`
+4. Commit your changes and add a `CHANGELOG.md` entry
+5. Push to the branch (`git push origin feature/YourFeature`)
+6. Open a pull request
 
 ## Troubleshooting
 
@@ -390,10 +456,12 @@ For major changes, please open an issue first to discuss what you would like to 
 
 These are the current, user-visible gaps; each is tracked in `IMPROVEMENT_PLAN.md`:
 
-- **Dashboard**: full-page reload every 1.5–3 s; counters cover only the last 100 events.
-- **Device discovery**: no supported CLI; use `discover_all_chromecasts_async()` from code.
-- **Google Cast TTS**: speech is fetched from the unofficial `translate.google.com/translate_tts` endpoint.
+- **CI**: the GitHub Actions workflow still runs the old command set; the ruff/mypy/coverage matrix is blocked.
+- **Cast connection reuse**: opt-in (`CAST_KEEP_CONNECTION=false` by default), so each announcement reconnects.
+- **Second-stage verification**: ambiguous frames are not re-checked by a second model (`DPS-11`).
+- **Google Cast TTS**: the default speech source is the unofficial `translate.google.com/translate_tts` endpoint; use `CAST_AUDIO_SOURCE=local` to avoid it.
 - **YOLO weights**: downloaded by Ultralytics on first use; no checksum pin is configured.
+- **Dashboard auth**: `DASHBOARD_ACCESS_TOKEN` is a shared secret, not per-user accounts or SSO.
 
 ## License
 

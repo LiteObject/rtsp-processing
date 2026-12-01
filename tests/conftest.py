@@ -15,6 +15,16 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def reset_vision_breakers():
+    """Keep module-level circuit breakers from leaking between tests."""
+    from src import image_analysis
+
+    image_analysis._BREAKERS.clear()
+    yield
+    image_analysis._BREAKERS.clear()
+
+
 @pytest.fixture
 def configured(monkeypatch, tmp_path):
     """Provide a valid configuration whose storage lives in tmp_path."""
@@ -25,16 +35,38 @@ def configured(monkeypatch, tmp_path):
         "GOOGLE_DEVICE_IP": None,
         "GOOGLE_DEVICE_NAME": "Test display",
         "BROADCAST_VOLUME": 0.5,
+        "SPEECH_RATE": 2.0,
+        "CAST_AUDIO_SOURCE": "google_tts",
+        "CAST_AUDIO_HOST": None,
         "OPENAI_API_KEY": "sk-test",
+        "DEEPSEEK_API_KEY": None,
         "DEFAULT_LLM_PROVIDER": "openai",
+        "VISION_PROVIDER": "openai",
+        "VISION_FALLBACK_PROVIDER": "none",
+        "OPENAI_MODEL": "gpt-4o-mini",
+        "OLLAMA_MODEL": "llama3.2-vision",
+        "DEEPSEEK_MODEL": "deepseek-flash",
+        "DEEPSEEK_THINKING": "disabled",
+        "DEEPSEEK_IMAGE_DETAIL": "low",
         "DEFAULT_LLM_MODEL": None,
         "LLM_TEMPERATURE": 0.1,
         "OLLAMA_HOST": "http://localhost:11434",
         "IMAGES_DIR": str(tmp_path / "images"),
         "MAX_IMAGES": 5,
+        "MAX_CONCURRENT_TASKS": 3,
+        "MAX_IMAGE_BYTES": 2 * 1024 * 1024,
+        "JPEG_QUALITY": 85,
+        "CAPTURE_MAX_WIDTH": 640,
         "LLM_TIMEOUT": 5,
         "MAX_RETRIES": 1,
         "RETRY_DELAY": 0.0,
+        "DESCRIPTION_MAX_CHARS": 120,
+        "VISION_MAX_TOKENS": 200,
+        "ANALYSIS_COOLDOWN_SECONDS": 0.0,
+        "MAX_ANALYSES_PER_HOUR": 60,
+        "EVENTS_RETENTION_DAYS": 30,
+        "EVENTS_MAX_ROWS": 1000,
+        "DASHBOARD_ACCESS_TOKEN": None,
     }
     for name, value in values.items():
         monkeypatch.setattr(Config, name, value)

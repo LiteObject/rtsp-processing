@@ -13,15 +13,21 @@ load_dotenv()
 _PARSE_ERRORS: list[str] = []
 
 
-def _env_str(name: str, default: str | None = None) -> str | None:
-    """Return a stripped environment value, treating blank as unset."""
+def _env_str(name: str, default: str) -> str:
+    """Return a stripped environment value, falling back to ``default``."""
     value = (os.getenv(name) or "").strip()
     return value or default
 
 
+def _env_optional_str(name: str) -> str | None:
+    """Return a stripped environment value, or None when unset or blank."""
+    value = (os.getenv(name) or "").strip()
+    return value or None
+
+
 def _env_int(name: str, default: int) -> int:
     """Return an integer environment value, recording malformed input."""
-    raw = _env_str(name)
+    raw = _env_optional_str(name)
     if raw is None:
         return default
     try:
@@ -33,7 +39,7 @@ def _env_int(name: str, default: int) -> int:
 
 def _env_float(name: str, default: float) -> float:
     """Return a float environment value, recording malformed input."""
-    raw = _env_str(name)
+    raw = _env_optional_str(name)
     if raw is None:
         return default
     try:
@@ -43,39 +49,96 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """Return a boolean environment flag; blank or unknown values use default."""
+    raw = _env_optional_str(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 class Config:
     """
     Configuration object for the RTSP processing system.
     Loads values from environment variables and provides defaults/validation.
     """
     # RTSP Settings
-    RTSP_URL = _env_str("RTSP_URL")
+    RTSP_URL = _env_optional_str("RTSP_URL")
     CAPTURE_INTERVAL = _env_int("CAPTURE_INTERVAL", 10)
 
     # Notification Settings
-    NOTIFICATION_TARGET = (
-        _env_str("NOTIFICATION_TARGET", "both") or "both").strip().lower()
-    GOOGLE_DEVICE_IP = _env_str("GOOGLE_DEVICE_IP")
+    NOTIFICATION_TARGET = _env_str("NOTIFICATION_TARGET", "both").lower()
+    GOOGLE_DEVICE_IP = _env_optional_str("GOOGLE_DEVICE_IP")
     GOOGLE_DEVICE_NAME = _env_str("GOOGLE_DEVICE_NAME", "Kitchen display")
     BROADCAST_VOLUME = _env_float("BROADCAST_VOLUME", 1.0)
+    SPEECH_RATE = _env_float("SPEECH_RATE", 2.0)
+    # google_tts (default) or local (synthesize here and serve over the LAN)
+    CAST_AUDIO_SOURCE = _env_str("CAST_AUDIO_SOURCE", "google_tts").lower()
+    CAST_AUDIO_HOST = _env_optional_str("CAST_AUDIO_HOST")
+    # Reuse the Cast socket between announcements instead of exiting each time.
+    CAST_KEEP_CONNECTION = _env_flag("CAST_KEEP_CONNECTION", False)
+    CAST_CONNECTION_TTL = _env_int("CAST_CONNECTION_TTL", 300)
+    CAST_CONNECT_RETRIES = _env_int("CAST_CONNECT_RETRIES", 1)
 
     # LLM Settings
-    OPENAI_API_KEY = _env_str("OPENAI_API_KEY")
+    OPENAI_API_KEY = _env_optional_str("OPENAI_API_KEY")
+    # Legacy alias; VISION_PROVIDER is authoritative (DPS-14).
+    _LLM_PROVIDER_ALIAS = _env_optional_str("LLM_PROVIDER")
+    _VISION_PROVIDER_ENV = _env_optional_str("VISION_PROVIDER")
     DEFAULT_LLM_PROVIDER = (
-        _env_str("LLM_PROVIDER", "openai") or "openai").strip().lower()
+        _VISION_PROVIDER_ENV or _LLM_PROVIDER_ALIAS or "openai").lower()
+    VISION_PROVIDER = DEFAULT_LLM_PROVIDER
+    _VISION_FALLBACK_ENV = _env_optional_str("VISION_FALLBACK_PROVIDER")
+    VISION_FALLBACK_PROVIDER = (
+        _VISION_FALLBACK_ENV.lower() if _VISION_FALLBACK_ENV else "none")
     # None means "use the provider default" from llm_factory (LLM-11).
-    DEFAULT_LLM_MODEL = _env_str("LLM_MODEL")
+    _LLM_MODEL_ALIAS = _env_optional_str("LLM_MODEL")
+    DEFAULT_LLM_MODEL = _LLM_MODEL_ALIAS
+    OPENAI_MODEL = _env_str(
+        "OPENAI_MODEL", _LLM_MODEL_ALIAS or "gpt-4o-mini")
     LLM_TEMPERATURE = _env_float("LLM_TEMPERATURE", 0.1)
-    OLLAMA_HOST = (_env_str("OLLAMA_HOST", "http://localhost:11434")
-                   or "").rstrip("/")
+    OLLAMA_HOST = _env_str(
+        "OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    OLLAMA_MODEL = _env_str("OLLAMA_MODEL", "llama3.2-vision")
+
+    # DeepSeek vision settings (DPS-01..03)
+    DEEPSEEK_API_KEY = _env_optional_str("DEEPSEEK_API_KEY")
+    DEEPSEEK_MODEL = _env_str("DEEPSEEK_MODEL", "deepseek-flash")
+    DEEPSEEK_BASE_URL = _env_str(
+        "DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+    DEEPSEEK_THINKING = _env_str("DEEPSEEK_THINKING", "disabled").lower()
+    DEEPSEEK_REASONING_EFFORT = _env_str(
+        "DEEPSEEK_REASONING_EFFORT", "low").lower()
+    DEEPSEEK_IMAGE_DETAIL = _env_str("DEEPSEEK_IMAGE_DETAIL", "low").lower()
+    VISION_MAX_TOKENS = _env_int("VISION_MAX_TOKENS", 200)
+    DESCRIPTION_MAX_CHARS = _env_int("DESCRIPTION_MAX_CHARS", 120)
+
+    # Cost and spam controls (DPS-12)
+    ANALYSIS_COOLDOWN_SECONDS = _env_float("ANALYSIS_COOLDOWN_SECONDS", 60.0)
+    MAX_ANALYSES_PER_HOUR = _env_int("MAX_ANALYSES_PER_HOUR", 60)
+    # 0 disables the budget; prices are optional and used for cost estimates.
+    DAILY_TOKEN_BUDGET = _env_int("DAILY_TOKEN_BUDGET", 0)
+    VISION_INPUT_PRICE_PER_M = _env_float("VISION_INPUT_PRICE_PER_M", 0.0)
+    VISION_OUTPUT_PRICE_PER_M = _env_float("VISION_OUTPUT_PRICE_PER_M", 0.0)
 
     # Storage Settings
     IMAGES_DIR = _env_str("IMAGES_DIR", "images")
     MAX_IMAGES = _env_int("MAX_IMAGES", 100)
     MAX_CONCURRENT_TASKS = _env_int("MAX_CONCURRENT_TASKS", 5)
+    MAX_IMAGE_BYTES = _env_int("MAX_IMAGE_BYTES", 500 * 1024 * 1024)
+    JPEG_QUALITY = _env_int("JPEG_QUALITY", 90)
+    CAPTURE_MAX_WIDTH = _env_int("CAPTURE_MAX_WIDTH", 1280)
     BROADCAST_MESSAGE_TEMPLATE = _env_str(
         "BROADCAST_MESSAGE_TEMPLATE", "Person detected: {desc}")
     YOLO_MODEL_PATH = _env_str("YOLO_MODEL_PATH", "yolov8n.pt")
+
+    # Event store settings (UIM-01/UIM-17)
+    EVENT_STORE_PATH = _env_str("EVENT_STORE_PATH", "events.db")
+    EVENTS_RETENTION_DAYS = _env_int("EVENTS_RETENTION_DAYS", 30)
+    EVENTS_MAX_ROWS = _env_int("EVENTS_MAX_ROWS", 100000)
+
+    # Dashboard settings
+    DASHBOARD_ACCESS_TOKEN = _env_optional_str("DASHBOARD_ACCESS_TOKEN")
 
     # Timeout and Retry Settings
     RTSP_TIMEOUT = _env_int("RTSP_TIMEOUT", 10)
@@ -86,7 +149,6 @@ class Config:
 
     # Magic Numbers
     CV_BUFFER_SIZE = 1
-    SLEEP_INTERVAL = 1
     TIMEOUT_MULTIPLIER = 1000
 
     # Security Settings
@@ -98,6 +160,26 @@ class Config:
     LOG_DIR = _env_str("LOG_DIR", "logs")
     LOG_MAX_BYTES = _env_int("LOG_MAX_BYTES", 10 * 1024 * 1024)  # 10MB
     LOG_BACKUP_COUNT = _env_int("LOG_BACKUP_COUNT", 5)
+
+    @classmethod
+    def vision_model_for(cls, provider: str) -> str | None:
+        """Return the configured model for a provider role."""
+        if provider == "deepseek":
+            return cls.DEEPSEEK_MODEL
+        if provider == "ollama":
+            return cls.OLLAMA_MODEL
+        return cls.OPENAI_MODEL
+
+    @staticmethod
+    def _is_writable(path: str) -> bool:
+        """True when the directory exists (or can be created) and is writable."""
+        candidate = os.path.abspath(path)
+        while candidate and not os.path.exists(candidate):
+            parent = os.path.dirname(candidate)
+            if parent == candidate:
+                break
+            candidate = parent
+        return os.path.isdir(candidate) and os.access(candidate, os.W_OK)
 
     @classmethod
     def validation_errors(cls) -> list[str]:
@@ -118,14 +200,66 @@ class Config:
             errors.append(
                 "GOOGLE_DEVICE_IP is required when NOTIFICATION_TARGET is google_hub or both")
 
-        provider = (cls.DEFAULT_LLM_PROVIDER or "").strip().lower()
-        if provider not in {"openai", "ollama"}:
-            errors.append("LLM_PROVIDER must be one of: openai, ollama")
-        elif provider == "openai" and not cls.OPENAI_API_KEY:
+        if (cls._LLM_PROVIDER_ALIAS and cls._VISION_PROVIDER_ENV
+                and cls._LLM_PROVIDER_ALIAS != cls._VISION_PROVIDER_ENV):
             errors.append(
-                "OPENAI_API_KEY is required when LLM_PROVIDER=openai")
-        elif provider == "ollama" and not cls.OLLAMA_HOST:
-            errors.append("OLLAMA_HOST must be set when LLM_PROVIDER=ollama")
+                "LLM_PROVIDER and VISION_PROVIDER disagree; VISION_PROVIDER is authoritative, remove LLM_PROVIDER")
+
+        valid_providers = {"openai", "ollama", "deepseek"}
+        roles = [("VISION_PROVIDER", cls.VISION_PROVIDER)]
+        if cls.VISION_FALLBACK_PROVIDER not in {"none", ""}:
+            roles.append(
+                ("VISION_FALLBACK_PROVIDER", cls.VISION_FALLBACK_PROVIDER))
+        for role, provider in roles:
+            provider = (provider or "").strip().lower()
+            if provider not in valid_providers:
+                errors.append(
+                    f"{role} must be one of: openai, ollama, deepseek")
+                continue
+            if provider == "openai" and not cls.OPENAI_API_KEY:
+                errors.append(f"OPENAI_API_KEY is required when {role}=openai")
+            elif provider == "deepseek" and not cls.DEEPSEEK_API_KEY:
+                errors.append(
+                    f"DEEPSEEK_API_KEY is required when {role}=deepseek")
+            elif provider == "ollama" and not cls.OLLAMA_HOST:
+                errors.append(f"OLLAMA_HOST must be set when {role}=ollama")
+
+            try:
+                from .llm_factory import is_vision_capable
+            except ImportError:  # pragma: no cover - optional dependency
+                continue
+            model = cls.vision_model_for(provider)
+            if not is_vision_capable(provider, model):
+                errors.append(
+                    f"{role}={provider} uses model {model or 'default'!r}, which is not configured for vision")
+
+        if cls.VISION_FALLBACK_PROVIDER not in {"none", "openai", "ollama", "deepseek"}:
+            errors.append(
+                "VISION_FALLBACK_PROVIDER must be one of: openai, ollama, deepseek, none")
+
+        if cls.DEEPSEEK_THINKING not in {"disabled", "enabled"}:
+            errors.append("DEEPSEEK_THINKING must be disabled or enabled")
+        if cls.DEEPSEEK_IMAGE_DETAIL not in {"low", "high", "original", "auto"}:
+            errors.append(
+                "DEEPSEEK_IMAGE_DETAIL must be low, high, original, or auto")
+        if not 16 <= cls.DESCRIPTION_MAX_CHARS <= 500:
+            errors.append("DESCRIPTION_MAX_CHARS must be between 16 and 500")
+        if cls.VISION_MAX_TOKENS <= 0:
+            errors.append("VISION_MAX_TOKENS must be positive")
+        if cls.ANALYSIS_COOLDOWN_SECONDS < 0:
+            errors.append("ANALYSIS_COOLDOWN_SECONDS must be non-negative")
+        if cls.MAX_ANALYSES_PER_HOUR < 1:
+            errors.append("MAX_ANALYSES_PER_HOUR must be at least 1")
+        if not 1 <= cls.JPEG_QUALITY <= 100:
+            errors.append("JPEG_QUALITY must be between 1 and 100")
+        if cls.CAPTURE_MAX_WIDTH <= 0:
+            errors.append("CAPTURE_MAX_WIDTH must be positive")
+        if cls.MAX_IMAGE_BYTES <= 0:
+            errors.append("MAX_IMAGE_BYTES must be positive")
+        if cls.EVENTS_RETENTION_DAYS < 1:
+            errors.append("EVENTS_RETENTION_DAYS must be at least 1")
+        if cls.EVENTS_MAX_ROWS < 100:
+            errors.append("EVENTS_MAX_ROWS must be at least 100")
 
         # Numeric range validation
         if not 0.0 <= cls.BROADCAST_VOLUME <= 1.0:
@@ -151,6 +285,27 @@ class Config:
 
         if cls.RETRY_DELAY < 0:
             errors.append("RETRY_DELAY must be non-negative")
+
+        if cls.CAST_AUDIO_SOURCE not in {"google_tts", "local"}:
+            errors.append("CAST_AUDIO_SOURCE must be google_tts or local")
+
+        if cls.CAST_CONNECTION_TTL < 0:
+            errors.append("CAST_CONNECTION_TTL must be non-negative")
+
+        if cls.CAST_CONNECT_RETRIES < 0:
+            errors.append("CAST_CONNECT_RETRIES must be non-negative")
+
+        if cls.DAILY_TOKEN_BUDGET < 0:
+            errors.append("DAILY_TOKEN_BUDGET must be non-negative")
+
+        for name in ("VISION_INPUT_PRICE_PER_M", "VISION_OUTPUT_PRICE_PER_M"):
+            if getattr(cls, name) < 0:
+                errors.append(f"{name} must be non-negative")
+
+        for name, path in (("IMAGES_DIR", cls.IMAGES_DIR),
+                           ("LOG_DIR", cls.LOG_DIR)):
+            if not cls._is_writable(path):
+                errors.append(f"{name} is not writable: {path}")
 
         # YOLO weights are not validated here: Ultralytics downloads known model
         # names on first use, and a bad path is reported by the loader.

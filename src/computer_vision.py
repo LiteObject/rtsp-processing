@@ -17,7 +17,7 @@ class YOLOv8ModelSingleton:
     Singleton class for loading and providing access to a YOLOv8 model instance.
     Ensures that the model is loaded only once per process, even in multithreaded environments.
     """
-    _instances = {}
+    _instances: dict[str, "YOLOv8ModelSingleton"] = {}
     _lock = threading.Lock()
 
     def __init__(self, model_path='yolov8n.pt'):
@@ -57,6 +57,31 @@ class YOLOv8ModelSingleton:
         return self._model
 
 
+def person_boxes_yolov8_frame(frame, model_path='yolov8n.pt') -> list[tuple[int, int, int, int]]:
+    """
+    Return bounding boxes of people detected in the frame using YOLOv8.
+
+    Args:
+        frame: cv2 image array.
+        model_path (str): Path to the YOLOv8 model weights file.
+
+    Returns:
+        list[tuple[int, int, int, int]]: Person boxes as (x1, y1, x2, y2).
+    """
+    model = YOLOv8ModelSingleton(model_path).model
+    results = model(frame)
+    boxes: list[tuple[int, int, int, int]] = []
+    for result in results:
+        for box in result.boxes:
+            class_id = int(box.cls[0])
+            class_name = model.names[class_id]
+            if class_name != 'person':
+                continue
+            x1, y1, x2, y2 = (int(value) for value in box.xyxy[0])
+            boxes.append((x1, y1, x2, y2))
+    return boxes
+
+
 def person_detected_yolov8_frame(frame, model_path='yolov8n.pt') -> bool:
     """
     Detects whether a person is present in the given cv2 frame using YOLOv8.
@@ -68,15 +93,7 @@ def person_detected_yolov8_frame(frame, model_path='yolov8n.pt') -> bool:
     Returns:
         bool: True if a person is detected in the frame, False otherwise.
     """
-    model = YOLOv8ModelSingleton(model_path).model
-    results = model(frame)
-    for _result in results:
-        for box in _result.boxes:
-            class_id = int(box.cls[0])
-            class_name = model.names[class_id]
-            if class_name == 'person':
-                return True
-    return False
+    return bool(person_boxes_yolov8_frame(frame, model_path))
 
 
 def person_detected_yolov8(image_path, model_path='yolov8n.pt') -> bool:

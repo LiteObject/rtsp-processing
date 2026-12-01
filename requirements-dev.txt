@@ -1,7 +1,10 @@
 -r requirements.txt
 
-# Test tooling (runtime tests only; lint/type tools land in Phase 3)
+# Test and quality tooling (pytest, coverage, ruff, mypy)
 pytest>=8.4,<9
+pytest-cov>=5,<7
+ruff>=0.6,<1
+mypy>=1.11,<2
 # Test imports and plugins used directly by tests/
 anyio>=4,<5
 numpy>=1.26,<3

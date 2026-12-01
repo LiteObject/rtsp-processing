@@ -6,7 +6,7 @@ from src.event_schema import EventType, get_image_path
 
 def test_event_type_values_are_stable():
     assert [event.value for event in EventType] == [
-        "detection", "image", "analysis", "notification"]
+        "detection", "image", "analysis", "notification", "analysis_skipped"]
 
 
 def test_get_image_path_prefers_path_field():

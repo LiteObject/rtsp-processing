@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
+to follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased] — 0.2.0
+
+This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
+
+### Added
+
+- **DeepSeek vision descriptions.** `VISION_PROVIDER=deepseek` sends the captured
+  frame to `deepseek-flash` and returns `person_present`, `announcement`,
+  `description`, and `confidence`. Provider registry with a model-level vision
+  allowlist, per-provider model settings, and optional
+  `VISION_FALLBACK_PROVIDER`.
+- **Announcement contract.** TTS reads a short `announcement`; the longer
+  `description` is stored on the event for the dashboard.
+- **Cost and spam controls.** Per-track cooldown, hourly analysis cap,
+  `analysis_skipped` events, `DAILY_TOKEN_BUDGET`, token totals, and an optional
+  cost estimate (`VISION_INPUT_PRICE_PER_M` / `VISION_OUTPUT_PRICE_PER_M`).
+- **Image quality settings.** `JPEG_QUALITY`, `CAPTURE_MAX_WIDTH`, thumbnails,
+  and a `MAX_IMAGE_BYTES` byte budget for retention.
+- **SQLite event store.** WAL-mode `events.db` with indexed queries, retention
+  pruning, legacy `events.json` import, and a read-only dashboard mode.
+- **Modern dashboard.** Overview (KPIs, 24 h chart, latest capture), Live events
+  (filter, search, paging, auto-refresh fragments), Detections gallery with a
+  detail dialog, Health page with a DeepSeek probe, Logs tail, and a Settings
+  page with masked config and prune controls. Optional `DASHBOARD_ACCESS_TOKEN`
+  gate. Theme in `.streamlit/config.toml`.
+- **Local Cast audio.** `CAST_AUDIO_SOURCE=local` synthesizes speech with
+  pyttsx3 and serves it to the device from the LAN.
+- **Cast connection reuse.** `CAST_KEEP_CONNECTION`, `CAST_CONNECTION_TTL`,
+  `CAST_CONNECT_RETRIES` with jittered retries and the real device UUID when
+  discovery has seen it.
+- **`--discover` CLI command** for Chromecast discovery.
+- **Packaging and tooling.** `pyproject.toml` (PEP 621, `rtsp-processing`
+  console script), `requirements-dev.txt`, `requirements.lock`, ruff, mypy,
+  pytest-cov, and coverage configuration.
+- **Tests and evaluation.** Async tests, an end-to-end pipeline test with fakes,
+  store and dashboard tests, `scripts/eval_vision.py` for labeled frames, and
+  `scripts/benchmark_pipeline.py` with [docs/benchmarks.md](docs/benchmarks.md).
+
+### Changed
+
+- One `run_pipeline` loop with a monotonic cadence, bounded concurrent tasks,
+  and graceful `Ctrl+Break`/`SIGTERM` shutdown.
+- Persistent RTSP reader with a bounded open timeout; no reconnection storm.
+- Notifications run as background tasks, so a slow Cast device cannot block
+  frame processing.
+- `LLM_PROVIDER` is an alias for `VISION_PROVIDER`; conflicting values are a
+  validation error.
+- Speech rate is one setting (`SPEECH_RATE`) shared by local TTS and the Cast
+  URL.
+- Demos moved from library modules to `scripts/`.
+
+### Fixed
+
+- Configuration validation aggregates every problem and rejects malformed
+  numbers instead of silently defaulting.
+- `mask_url` no longer leaks RTSP credentials.
+- Atomic `events.json` writes (`os.replace` with Windows retries).
+- Event-store pruning no longer deadlocks after 500 appends (non-reentrant lock).
+- Cast broadcast is fully bounded by `CHROMECAST_TIMEOUT`; blocking library
+  calls run off the event loop.
+- Per-thread pyttsx3 usage and safe temporary audio files on Windows.
+- Dashboard escapes event values and never sends raw secrets to the browser.
+
+### Removed
+
+- `pytest.ini` (merged into `pyproject.toml`).
+- `SLEEP_INTERVAL` (the loop uses a monotonic cadence).
+- Zero-byte placeholder files and the duplicate `test_tts.py` script.
+
+### Known gaps
+
+- CI workflow (`.github/workflows/test.yml`) still runs the old command set; the
+  planned matrix, ruff, mypy, and coverage gates are blocked.
+- `NOT-09` Cast connection reuse is opt-in and off by default.
+- `DPS-11` (second-stage verification of ambiguous frames) is not implemented.

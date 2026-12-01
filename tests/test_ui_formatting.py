@@ -1,65 +1,106 @@
-"""Unit tests for dashboard event rendering and HTML escaping."""
+"""Unit tests for dashboard formatting and data helpers."""
 
+import json
 from datetime import datetime
+from pathlib import Path
 
-from src import ui_dashboard
+from src.dashboard import data
+from src.dashboard.theme import status_label
 from src.event_schema import EventType
 
 
-def _event(event_type, data):
-    return {"timestamp": datetime.now(), "type": event_type, "data": data}
+def _event(event_type, payload, timestamp=None):
+    return {
+        "timestamp": timestamp or datetime.now(),
+        "type": event_type,
+        "data": payload,
+        "frame_id": "abc123",
+        "run_id": "run1",
+    }
 
 
-def _capture_markdown(monkeypatch):
-    rendered = []
-    monkeypatch.setattr(ui_dashboard.st, "markdown",
-                        lambda body, **kwargs: rendered.append(body))
-    return rendered
+def test_format_datetime_is_friendly():
+    assert data.format_datetime_friendly(
+        datetime(2026, 1, 2, 18, 45, 30)) == "Jan 02, 06:45:30 PM"
+    assert data.format_datetime_friendly("2026-01-02T18:45:30") == (
+        "Jan 02, 06:45:30 PM")
 
 
-def test_untrusted_text_is_escaped_in_cards(monkeypatch):
-    rendered = _capture_markdown(monkeypatch)
+def test_status_labels_pair_icon_and_text():
+    assert "Person confirmed" in status_label("person_confirmed")
+    assert status_label("person_confirmed").startswith("\u2705")
 
-    ui_dashboard.show_enhanced_events([
-        _event(EventType.ANALYSIS.value,
-               {"status": "error", "description": "<script>alert(1)</script>"}),
+
+def test_event_rows_include_status_and_detail():
+    rows = data.event_rows([
         _event(EventType.NOTIFICATION.value,
-               {"success": True,
-                "message": "<img src=x onerror=alert(1)>",
-                "target": "<b>hub</b>"}),
+               {"success": True, "message": "Hello", "target": "local_speaker"}),
+        _event(EventType.ANALYSIS_SKIPPED.value, {"reason": "cooldown"}),
     ])
 
-    markup = "\n".join(rendered)
-    assert "<script>" not in markup
-    assert "<img" not in markup
-    assert "<b>" not in markup
-    assert "&lt;script&gt;" in markup
+    assert rows[0]["Detail"] == "Hello"
+    assert rows[0]["Frame"] == "abc123"
+    assert "Cooldown" in rows[1]["Status"]
 
 
-def test_image_card_uses_shared_path_field(monkeypatch):
-    rendered = _capture_markdown(monkeypatch)
-
-    ui_dashboard.show_enhanced_events([
-        _event(EventType.IMAGE.value,
-               {"path": "images/capture_1_Detected.jpg", "status": "detected"}),
-    ])
-
-    markup = "\n".join(rendered)
-    assert "capture_1_Detected.jpg" in markup
-    assert "Person Detected" in markup
+def test_mask_value_hides_secrets():
+    assert data.mask_value("OPENAI_API_KEY", "sk-1234567890") == "***7890"
+    assert data.mask_value("OPENAI_API_KEY", None) == "not set"
 
 
-def test_unknown_event_type_still_renders(monkeypatch):
-    rendered = _capture_markdown(monkeypatch)
+def test_config_rows_mask_secrets_and_include_new_settings():
+    rows = {row["Setting"]: row["Value"] for row in data.config_rows()}
 
-    ui_dashboard.show_enhanced_events([_event("custom", {})])
+    assert "VISION_PROVIDER" in rows
+    assert "EVENTS_RETENTION_DAYS" in rows
+    assert "DEEPSEEK_MODEL" in rows
+    assert not rows["DEEPSEEK_API_KEY"].startswith("sk-")
 
-    assert rendered
-    assert "Custom" in rendered[0]
+
+def test_tail_log_returns_filtered_lines(tmp_path):
+    log = tmp_path / "app.log"
+    log.write_text(
+        "\n".join(["a - INFO - one", "b - WARNING - two", "c - ERROR - three"]),
+        encoding="utf-8")
+
+    assert data.tail_log(str(log), lines=10) == [
+        "a - INFO - one", "b - WARNING - two", "c - ERROR - three"]
+    assert data.tail_log(str(log), lines=10, level="ERROR") == [
+        "c - ERROR - three"]
 
 
-def test_format_event_accepts_legacy_filepath():
-    text = ui_dashboard.format_event_for_display(
-        _event("image", {"filepath": "images/capture_0.jpg"}))
+def test_tail_log_missing_file_returns_empty(tmp_path):
+    assert data.tail_log(str(tmp_path / "missing.log")) == []
 
-    assert "capture_0.jpg" in text
+
+def test_image_entries_prefers_the_thumbnail(tmp_path, monkeypatch):
+    from src.config import Config
+
+    images = tmp_path / "images"
+    (images / ".thumbs").mkdir(parents=True)
+    capture = images / "capture_1_Detected.jpg"
+    capture.write_bytes(b"x")
+    (images / ".thumbs" / capture.name).write_bytes(b"y")
+    monkeypatch.setattr(Config, "IMAGES_DIR", str(images))
+
+    entries = data.image_entries()
+
+    assert entries[0]["name"] == capture.name
+    assert Path(entries[0]["thumbnail"]).parent.name == ".thumbs"
+    assert entries[0]["detected"] is True
+
+
+def test_load_events_falls_back_to_events_json(monkeypatch, tmp_path):
+    monkeypatch.setattr(data, "PROJECT_ROOT", tmp_path)
+    (tmp_path / "events.json").write_text(
+        json.dumps({"events": [
+            {"timestamp": "2026-01-01T10:00:00", "type": "image",
+             "data": {"path": "a.jpg"}},
+        ]}),
+        encoding="utf-8")
+
+    events = data.load_events(None, limit=10)
+
+    assert events
+    assert events[0]["type"] == "image"
+    assert isinstance(events[0]["timestamp"], datetime)

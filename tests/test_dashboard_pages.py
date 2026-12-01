@@ -1,0 +1,100 @@
+"""Render every dashboard page with Streamlit's AppTest harness (UIM regression)."""
+
+from datetime import datetime
+
+import cv2
+import numpy as np
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from src.config import Config
+from src.event_store import EventStore
+
+
+@pytest.fixture
+def dashboard_env(tmp_path, monkeypatch):
+    """Point the dashboard at a seeded store and a temp capture directory."""
+    images = tmp_path / "images"
+    images.mkdir()
+    frame = np.zeros((32, 48, 3), dtype=np.uint8)
+    cv2.imwrite(str(images / "capture_1_Detected.jpg"), frame)
+    thumbs = images / ".thumbs"
+    thumbs.mkdir()
+    cv2.imwrite(str(thumbs / "capture_1_Detected.jpg"), frame)
+    capture = str(images / "capture_1_Detected.jpg")
+
+    store_path = tmp_path / "events.db"
+    store = EventStore(str(store_path)).initialize()
+    try:
+        store.append({"timestamp": datetime.now().isoformat(),
+                      "type": "analysis",
+                      "data": {"status": "completed", "provider": "deepseek",
+                               "model": "deepseek-flash", "latency_ms": 800.0,
+                               "input_tokens": 300, "output_tokens": 20,
+                               "description": "A person at the door."}})
+        store.append({"timestamp": datetime.now().isoformat(),
+                      "type": "detection",
+                      "data": {"status": "person_confirmed",
+                               "description": "A person at the door."}})
+        store.append({"timestamp": datetime.now().isoformat(),
+                      "type": "notification",
+                      "data": {"success": True, "message": "Person detected.",
+                               "target": "local_speaker", "path": capture}})
+    finally:
+        store.close()
+
+    monkeypatch.setattr(Config, "EVENT_STORE_PATH", str(store_path))
+    monkeypatch.setattr(Config, "IMAGES_DIR", str(images))
+    monkeypatch.setattr(Config, "DASHBOARD_ACCESS_TOKEN", None)
+    monkeypatch.setattr(Config, "EVENTS_RETENTION_DAYS", 30)
+    monkeypatch.setattr(Config, "EVENTS_MAX_ROWS", 10_000)
+    return tmp_path
+
+
+def _run_page(name: str, directory) -> AppTest:
+    """Execute one page function in a fresh Streamlit script run."""
+    script = directory / "page_entry.py"
+    script.write_text(
+        f"from src.dashboard import pages\npages.{name}()\n", encoding="utf-8")
+    app = AppTest.from_file(str(script), default_timeout=30)
+    app.run()
+    return app
+
+
+@pytest.mark.parametrize(
+    "page",
+    ["overview", "live_events", "detections", "health", "logs", "settings"])
+def test_dashboard_page_renders_without_exception(page, dashboard_env):
+    at = _run_page(page, dashboard_env)
+
+    assert not at.exception
+    assert [title.value for title in at.title]
+
+
+def test_overview_shows_token_telemetry(dashboard_env):
+    at = _run_page("overview", dashboard_env)
+
+    captions = " ".join(caption.value for caption in at.caption)
+    assert "320" in captions
+
+
+def _authenticated(app: AppTest) -> bool:
+    """Read the gate flag from AppTest's session state."""
+    try:
+        return bool(app.session_state["authenticated"])
+    except KeyError:
+        return False
+
+
+def test_access_token_gate_requires_the_configured_token(dashboard_env, monkeypatch):
+    monkeypatch.setattr(Config, "DASHBOARD_ACCESS_TOKEN", "s3cret-token")
+    at = _run_page("require_access_token", dashboard_env)
+
+    assert not _authenticated(at)
+    assert not at.title
+
+    at.text_input[0].set_value("wrong").run()
+    assert not _authenticated(at)
+
+    at.text_input[0].set_value("s3cret-token").run()
+    assert _authenticated(at)

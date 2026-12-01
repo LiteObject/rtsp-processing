@@ -73,6 +73,9 @@ Desktop.ini
 # Other
 *.sqlite3
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 
 # Ignore images and output
 images/

@@ -1,7 +1,7 @@
 """
 test_llm_factory.py
 
-Unit tests for the LLM factory in src/llm_factory.py, 
+Unit tests for the LLM factory in src/llm_factory.py,
 covering provider selection, API key handling, and error cases.
 """
 
@@ -83,3 +83,45 @@ def test_ollama_forwards_model_and_temperature():
     llm = get_llm(provider="ollama", model="llava", temperature=0.4)
     assert llm.model == "llava"
     assert llm.temperature == 0.4
+
+
+def test_deepseek_client_uses_base_url_and_disabled_thinking(monkeypatch):
+    """
+    Test that DeepSeek gets its base URL, default model, token cap, and that
+    thinking is disabled unless explicitly enabled.
+    """
+    from src.config import Config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek")
+    monkeypatch.setattr(Config, "DEEPSEEK_THINKING", "disabled")
+
+    llm = get_llm(provider="deepseek", max_tokens=200)
+
+    assert llm.model_name == "deepseek-flash"
+    assert llm.openai_api_base == "https://api.deepseek.com"
+    assert llm.max_tokens == 200
+    extra_body = getattr(llm, "extra_body", None) or llm.model_kwargs.get(
+        "extra_body")
+    assert extra_body["thinking"] == {"type": "disabled"}
+
+
+def test_deepseek_requires_its_own_key(monkeypatch):
+    """
+    Test that a missing DeepSeek key raises instead of borrowing another key.
+    """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="DeepSeek API key"):
+        get_llm(provider="deepseek")
+
+
+def test_vision_allowlist_rejects_text_only_models():
+    """
+    Test that the model-level capability check rejects non-vision models.
+    """
+    from src.llm_factory import is_vision_capable
+
+    assert is_vision_capable("openai", "gpt-4o-mini")
+    assert is_vision_capable("deepseek", "deepseek-flash")
+    assert not is_vision_capable("deepseek", "deepseek-v4-pro")
+    assert not is_vision_capable("ollama", "llama3")
+    assert not is_vision_capable("unknown", "gpt-4o")
