@@ -68,6 +68,13 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 - Provider error text in event tables and the overview error panel is redacted,
   so an echoed API-key prefix never reaches the browser.
 - Health checks show Healthy/Unavailable badges instead of the detection badge.
+- Live events uses a two-row filter card (type pills, then search + pause) so the
+  controls stay aligned at every width, and the event table columns are sized
+  explicitly with `Detail` as the widest column.
+- Live events and the Health "last problem" row render as an HTML table with
+  Material status icons that match the navigation set instead of emoji, raw
+  status keys for icon mapping, an ellipsis for long detail, and a CSV download
+  of the current page. The sidebar logo is now the `RTSP Monitor` wordmark.
 - Atomic `events.json` writes (`os.replace` with Windows retries).
 - Event-store pruning no longer deadlocks after 500 appends (non-reentrant lock).
 - Cast broadcast is fully bounded by `CHROMECAST_TIMEOUT`; blocking library

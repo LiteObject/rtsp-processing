@@ -33,6 +33,21 @@ STATUS_STYLES = {
     "cooldown": ("muted", "⏱️", "Cooldown"),
 }
 
+STATUS_ICONS = {
+    "person_confirmed": "check_circle",
+    "person_not_confirmed": "visibility_off",
+    "no_person": "visibility_off",
+    "saved": "photo_camera",
+    "detected": "photo_camera",
+    "completed": "check_circle",
+    "healthy": "check_circle",
+    "unhealthy": "error",
+    "error": "error",
+    "hourly_cap": "hourglass_top",
+    "token_budget": "battery_alert",
+    "cooldown": "schedule",
+}
+
 _CSS = """
 <style>
   :root {
@@ -157,6 +172,63 @@ _CSS = """
   }
   .atlas-facts dd { margin: 0; font-size: 0.85rem; text-align: right; overflow-wrap: anywhere; }
 
+  .atlas-table-wrap { overflow-x: auto; }
+  .atlas-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; }
+  .atlas-table th:nth-child(1), .atlas-table td:nth-child(1) { width: 10rem; }
+  .atlas-table th:nth-child(2), .atlas-table td:nth-child(2) { width: 7.5rem; }
+  .atlas-table th:nth-child(3), .atlas-table td:nth-child(3) { width: 9.5rem; }
+  .atlas-table th:nth-child(5), .atlas-table td:nth-child(5) { width: 8.5rem; }
+  .atlas-table th {
+    padding: 0.45rem 0.6rem;
+    text-align: left;
+    font: 11px/1.5 var(--atlas-mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--atlas-muted);
+    border-bottom: 1px solid var(--atlas-line);
+    white-space: nowrap;
+  }
+  .atlas-table td {
+    padding: 0.5rem 0.6rem;
+    font-size: 0.82rem;
+    border-bottom: 1px solid rgba(24, 86, 121, 0.12);
+    vertical-align: top;
+  }
+  .atlas-table tbody tr:hover { background: rgba(24, 86, 121, 0.05); }
+  .atlas-td-time,
+  .atlas-td-frame { font: 11px/1.5 var(--atlas-mono); color: var(--atlas-muted); white-space: nowrap; }
+  .atlas-td-type { white-space: nowrap; }
+  .atlas-td-detail {
+    max-width: 34rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .atlas-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  .atlas-status.is-ok { color: #1d5a4a; }
+  .atlas-status.is-warn { color: var(--atlas-warn); }
+  .atlas-status.is-error { color: #843d30; }
+  .atlas-status.is-info { color: var(--atlas-ink); }
+  .atlas-status.is-muted { color: #4a5f66; }
+  .atlas-icon {
+    display: inline-block;
+    font-family: "Material Symbols Rounded";
+    font-weight: 400;
+    font-style: normal;
+    font-size: 1rem;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+    -webkit-font-smoothing: antialiased;
+  }
+
   .rtsp-badge {
     display: inline-flex;
     align-items: center;
@@ -201,9 +273,14 @@ def apply_theme() -> None:
 
 def badge(status: str) -> str:
     """Return HTML for a status badge; never color-only."""
-    css, icon, label = STATUS_STYLES.get(
+    css, _icon, label = STATUS_STYLES.get(
         status, ("muted", "ℹ️", status.replace("_", " ").title()))
-    return f'<span class="rtsp-badge rtsp-{css}">{icon} {label}</span>'
+    icon = STATUS_ICONS.get(status, "info")
+    return (
+        f'<span class="rtsp-badge rtsp-{css}">'
+        f'<span class="atlas-icon" aria-hidden="true">{icon}</span>'
+        f"{html.escape(label)}</span>"
+    )
 
 
 def status_label(status: str) -> str:
@@ -276,4 +353,48 @@ def facts(items: Sequence[tuple[str, str]]) -> None:
         for label, value in items
     )
     st.markdown(f'<dl class="atlas-facts">{rows}</dl>', unsafe_allow_html=True)
+
+
+def event_table(rows: Sequence[Mapping[str, str]]) -> None:
+    """Render the event feed as a table with Material status icons.
+
+    Rows come from :func:`src.dashboard.data.event_feed_rows` and carry raw
+    status keys; the icon and tone are resolved here so the table matches the
+    navigation icon set instead of using emoji.
+    """
+    body = []
+    for row in rows:
+        status = row.get("status", "")
+        if status:
+            tone, _icon, label = STATUS_STYLES.get(
+                status, ("muted", "", status.replace("_", " ").title()))
+            icon = STATUS_ICONS.get(status, "info")
+            status_cell = (
+                f'<span class="atlas-status is-{tone}">'
+                f'<span class="atlas-icon" aria-hidden="true">{icon}</span>'
+                f"{html.escape(label)}</span>"
+            )
+        else:
+            status_cell = '<span class="atlas-status is-muted">—</span>'
+        detail = row.get("detail", "")
+        body.append(
+            "<tr>"
+            f'<td class="atlas-td-time">{html.escape(row.get("time", ""))}</td>'
+            f'<td class="atlas-td-type">{html.escape(row.get("type", ""))}</td>'
+            f"<td>{status_cell}</td>"
+            f'<td class="atlas-td-detail" title="{html.escape(detail)}">'
+            f"{html.escape(detail)}</td>"
+            f'<td class="atlas-td-frame">{html.escape(row.get("frame", ""))}</td>'
+            "</tr>"
+        )
+    table = (
+        '<div class="atlas-table-wrap"><table class="atlas-table">'
+        "<thead><tr>"
+        '<th scope="col">Time</th><th scope="col">Type</th>'
+        '<th scope="col">Status</th><th scope="col">Detail</th>'
+        '<th scope="col">Frame</th>'
+        "</tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table></div>"
+    )
+    st.markdown(table, unsafe_allow_html=True)
 

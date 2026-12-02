@@ -43,6 +43,19 @@ def test_event_rows_include_status_and_detail():
     assert "Cooldown" in rows[1]["Status"]
 
 
+def test_event_feed_rows_keep_raw_status_and_redact():
+    rows = data.event_feed_rows([
+        _event(EventType.ANALYSIS_SKIPPED.value, {"reason": "cooldown"}),
+        _event(EventType.ANALYSIS.value,
+               {"status": "error", "description": "bad key sk-proj-abcd1234"}),
+    ])
+
+    assert rows[0]["status"] == "cooldown"
+    assert rows[0]["type"] == "Analysis Skipped"
+    assert "sk-proj" not in rows[1]["detail"]
+    assert "sk-***" in rows[1]["detail"]
+
+
 def test_mask_value_hides_secrets():
     assert data.mask_value("OPENAI_API_KEY", "sk-1234567890") == "***7890"
     assert data.mask_value("OPENAI_API_KEY", None) == "not set"

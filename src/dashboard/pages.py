@@ -9,6 +9,8 @@ detect → analyse → announce path.
 """
 
 import asyncio
+import csv
+import io
 import json
 import os
 import secrets
@@ -25,6 +27,7 @@ from src.dashboard import data
 from src.dashboard.theme import (
     apply_theme,
     badge,
+    event_table,
     facts,
     kpi_row,
     page_header,
@@ -44,14 +47,6 @@ EVENT_TYPES = ["all", "detection", "image", "analysis", "notification",
 ATLAS_BLUE = "#2588ae"
 ATLAS_MUTED = "#326b89"
 ATLAS_GOLD = "#84b8cb"
-
-EVENT_COLUMNS = {
-    "Time": st.column_config.TextColumn("Time", width="medium"),
-    "Type": st.column_config.TextColumn("Type", width="small"),
-    "Status": st.column_config.TextColumn("Status", width="medium"),
-    "Detail": st.column_config.TextColumn("Detail", width="large"),
-    "Frame": st.column_config.TextColumn("Frame", width="small"),
-}
 
 
 def require_access_token() -> bool:
@@ -269,12 +264,11 @@ def live_events() -> None:
     store, _error = _store()
 
     with st.container(border=True):
-        filter_col, search_col, pause_col = st.columns(
-            [2, 2, 1], vertical_alignment="bottom")
-        with filter_col:
-            event_type = st.segmented_control(
-                "Type", EVENT_TYPES, default="all",
-                format_func=lambda value: value.replace("_", " ").title())
+        event_type = st.segmented_control(
+            "Type", EVENT_TYPES, default="all",
+            format_func=lambda value: value.replace("_", " ").title())
+        search_col, pause_col, _spacer = st.columns(
+            [3, 1, 1], vertical_alignment="bottom")
         with search_col:
             search = st.text_input("Search payloads", "")
         with pause_col:
@@ -299,20 +293,28 @@ def live_events() -> None:
         if not events:
             st.info("No events match the current filters.")
             return
-        st.dataframe(data.event_rows(events), hide_index=True,
-                     use_container_width=True, column_config=EVENT_COLUMNS)
+        rows = data.event_feed_rows(events)
+        event_table(rows)
         st.caption(f"Page {page + 1} • showing {len(events)} events")
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["Time", "Type", "Status", "Detail", "Frame"])
+        for row in rows:
+            writer.writerow([row["time"], row["type"], row["status"],
+                             row["detail"], row["frame"]])
+        st.download_button(
+            "Download page (CSV)", buffer.getvalue(),
+            file_name=f"events-page-{page + 1}.csv", mime="text/csv")
 
     feed()
 
     nav_left, nav_right, _spacer = st.columns([1, 1, 4], gap="small")
     with nav_left:
-        if st.button("Previous page", disabled=page == 0,
-                     use_container_width=True):
+        if st.button("Previous page", disabled=page == 0):
             st.session_state.event_page = max(0, page - 1)
             st.rerun()
     with nav_right:
-        if st.button("Next page", use_container_width=True):
+        if st.button("Next page"):
             st.session_state.event_page = page + 1
             st.rerun()
 
@@ -403,8 +405,7 @@ def health() -> None:
             st.markdown(
                 '<p class="atlas-eyebrow atlas-eyebrow--spaced">LAST PROBLEM</p>',
                 unsafe_allow_html=True)
-            st.dataframe(data.event_rows([last_error]), hide_index=True,
-                         use_container_width=True, column_config=EVENT_COLUMNS)
+            event_table(data.event_feed_rows([last_error]))
 
     section_header("Configuration", "EFFECTIVE")
     facts([

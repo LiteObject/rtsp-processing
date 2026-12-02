@@ -158,24 +158,41 @@ def load_events(store: Optional[EventStore], limit: int = 100,
                         event_type=event_type, status=status, search=search)
 
 
+def _event_fields(event: dict[str, Any]) -> dict[str, str]:
+    """Extract the shared presentation fields for one event."""
+    data = event.get("data", {})
+    status = data.get("status") or data.get("reason") or ""
+    detail = (data.get("description") or data.get("message")
+              or data.get("method") or data.get("target") or "")
+    return {
+        "time": format_datetime_friendly(event.get("timestamp")),
+        "type": str(event.get("type", "")).replace("_", " ").title(),
+        "status": str(status),
+        "detail": redact_secrets(str(detail))[:160],
+        "frame": str(event.get("frame_id") or ""),
+    }
+
+
 def event_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
     """Shape events for ``st.dataframe``."""
     from src.dashboard.theme import status_label
 
     rows = []
     for event in events:
-        data = event.get("data", {})
-        status = data.get("status") or data.get("reason") or ""
-        detail = (data.get("description") or data.get("message")
-                  or data.get("method") or data.get("target") or "")
+        fields = _event_fields(event)
         rows.append({
-            "Time": format_datetime_friendly(event.get("timestamp")),
-            "Type": str(event.get("type", "")).replace("_", " ").title(),
-            "Status": status_label(status) if status else "",
-            "Detail": redact_secrets(str(detail))[:160],
-            "Frame": str(event.get("frame_id") or ""),
+            "Time": fields["time"],
+            "Type": fields["type"],
+            "Status": status_label(fields["status"]) if fields["status"] else "",
+            "Detail": fields["detail"],
+            "Frame": fields["frame"],
         })
     return rows
+
+
+def event_feed_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Shape events for the HTML feed, keeping raw status keys for icons."""
+    return [_event_fields(event) for event in events]
 
 
 def image_entries(limit: int = 60) -> list[dict[str, Any]]:
