@@ -48,6 +48,18 @@ def test_mask_value_hides_secrets():
     assert data.mask_value("OPENAI_API_KEY", None) == "not set"
 
 
+def test_redact_secrets_hides_keys_echoed_in_errors():
+    text = ("Incorrect API key provided: sk-proj-abcd1234. "
+            "Authorization: Bearer abc.def.ghi; api_key=xyz123")
+
+    redacted = data.redact_secrets(text)
+
+    assert "sk-proj-abcd1234" not in redacted
+    assert "abc.def.ghi" not in redacted
+    assert "xyz123" not in redacted
+    assert "sk-***" in redacted
+
+
 def test_config_rows_mask_secrets_and_include_new_settings():
     rows = {row["Setting"]: row["Value"] for row in data.config_rows()}
 

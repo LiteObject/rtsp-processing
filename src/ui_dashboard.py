@@ -20,21 +20,28 @@ def main() -> None:
     """Render the multi-page dashboard."""
     st.set_page_config(
         page_title="RTSP Security Monitor",
-        page_icon="\U0001F512",
+        page_icon=":material/videocam:",
         layout="wide",
         initial_sidebar_state="expanded",
     )
+
+    brand = os.path.join(PROJECT_ROOT, "assets", "brand.svg")
+    if os.path.exists(brand):
+        st.logo(brand, size="large")
 
     if not pages.require_access_token():
         return
 
     navigation = st.navigation([
-        st.Page(pages.overview, title="Overview", icon="\U0001F4CA", default=True),
-        st.Page(pages.live_events, title="Live events", icon="\U0001F4CB"),
-        st.Page(pages.detections, title="Detections", icon="\U0001F5BC"),
-        st.Page(pages.health, title="Health", icon="\U0001FA7A"),
-        st.Page(pages.logs, title="Logs", icon="\U0001F9FE"),
-        st.Page(pages.settings, title="Settings", icon="\u2699"),
+        st.Page(pages.overview, title="Overview", icon=":material/dashboard:",
+                default=True),
+        st.Page(pages.live_events, title="Live events",
+                icon=":material/list_alt:"),
+        st.Page(pages.detections, title="Detections",
+                icon=":material/photo_library:"),
+        st.Page(pages.health, title="Health", icon=":material/monitor_heart:"),
+        st.Page(pages.logs, title="Logs", icon=":material/description:"),
+        st.Page(pages.settings, title="Settings", icon=":material/settings:"),
     ])
     navigation.run()
 

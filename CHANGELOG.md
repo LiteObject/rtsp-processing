@@ -54,12 +54,20 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 - Speech rate is one setting (`SPEECH_RATE`) shared by local TTS and the Cast
   URL.
 - Demos moved from library modules to `scripts/`.
+- Dashboard layout follows the Atlas design language: paper/ink palette, monospace
+  eyebrows and metadata, KPI cards, a capture → detect → analyse → announce
+  pipeline strip, Material navigation icons, and a responsive vertical strip on
+  narrow screens. Theme tokens live in `.streamlit/config.toml`; only the
+  dashboard-owned `atlas-*` classes add custom CSS.
 
 ### Fixed
 
 - Configuration validation aggregates every problem and rejects malformed
   numbers instead of silently defaulting.
 - `mask_url` no longer leaks RTSP credentials.
+- Provider error text in event tables and the overview error panel is redacted,
+  so an echoed API-key prefix never reaches the browser.
+- Health checks show Healthy/Unavailable badges instead of the detection badge.
 - Atomic `events.json` writes (`os.replace` with Windows retries).
 - Event-store pruning no longer deadlocks after 500 appends (non-reentrant lock).
 - Cast broadcast is fully bounded by `CHROMECAST_TIMEOUT`; blocking library

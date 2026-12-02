@@ -18,7 +18,10 @@ Async system that captures images from RTSP video streams, analyzes them for hum
 - **Duplicate filtering** — suppresses identical notifications within 5 seconds
 - **Health checks** for external dependencies, including a zero-token DeepSeek probe
 - **SQLite event store** — WAL-mode `events.db` with retention, plus `events.json` for compatibility
-- **Streamlit dashboard** — six pages with auto-refreshing fragments, gallery, health probe, log tail, and masked settings
+- **Streamlit dashboard** — six pages with auto-refreshing fragments, gallery,
+  health probe, log tail, and masked settings, styled with an Atlas-inspired
+  paper/ink theme, KPI cards, and a pipeline strip (`assets/brand.svg` holds the
+  sidebar mark).
 - **Privacy controls** — `VISION_FALLBACK_PROVIDER=none`, `detail: low`, local-only Ollama mode, and `CAST_AUDIO_SOURCE=local`
 - **Packaging and quality gates** — `pyproject.toml`, `rtsp-processing` console script, ruff, mypy, pytest, coverage
 
@@ -284,7 +287,12 @@ python -m streamlit run src/ui_dashboard.py
 - 📋 **Logs** — tail with level filter and download
 - ⚙️ **Settings** — masked configuration, data-handling notes, retention summary, and an explicit prune action
 - 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
-- 🎨 **Theme** — configured in `.streamlit/config.toml` with status badges from `src/dashboard/theme.py`
+- 🎨 **Theme** — Atlas-inspired tokens in `.streamlit/config.toml` (paper/ink palette, Bahnschrift/Consolas stacks, 5.6 px radii) with KPI cards, section eyebrows, a pipeline strip, and status badges from `src/dashboard/theme.py`
+
+**Design notes:**
+- Colors, fonts, radii, and borders live in `.streamlit/config.toml`. The dashboard-owned `.atlas-*` classes in `src/dashboard/theme.py` add what Streamlit has no native equivalent for: KPI cards, page/section eyebrows, the pipeline strip, and fact rows. Keep new CSS on those classes rather than styling Streamlit internals.
+- The pipeline strip is a coarse view derived from configuration and stored event counts, not a live probe; use Health for real dependency checks. Status is always icon + text + color, never color alone.
+- The sidebar mark is `assets/brand.svg`; replace that file to rebrand the dashboard.
 
 **UI notes:**
 - Metrics come from the SQLite store, so they are lifetime and 24 h totals rather than a 100-event window.

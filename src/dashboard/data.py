@@ -6,6 +6,7 @@ in :mod:`src.dashboard.pages` add the widgets.
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -23,6 +24,24 @@ _SECRET_NAMES = {
     "RTSP_URL",
     "GOOGLE_DEVICE_IP",
 }
+
+_SECRET_PATTERN = re.compile(
+    r"\bsk-[A-Za-z0-9_*\-]{4,}|\b(Bearer)\s+[A-Za-z0-9._\-]+"
+    r"|\b(api[ _\-]?key)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+
+
+def redact_secrets(text: Any) -> str:
+    """Hide API keys a provider may echo back inside an error message."""
+    def replace(match: re.Match[str]) -> str:
+        if match.group(1):
+            return f"{match.group(1)} ***"
+        if match.group(2):
+            return f"{match.group(2)}: ***"
+        return "sk-***"
+
+    return _SECRET_PATTERN.sub(replace, str(text))
 
 
 def format_datetime_friendly(value: Any) -> str:
@@ -153,7 +172,7 @@ def event_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
             "Time": format_datetime_friendly(event.get("timestamp")),
             "Type": str(event.get("type", "")).replace("_", " ").title(),
             "Status": status_label(status) if status else "",
-            "Detail": str(detail)[:160],
+            "Detail": redact_secrets(str(detail))[:160],
             "Frame": str(event.get("frame_id") or ""),
         })
     return rows
