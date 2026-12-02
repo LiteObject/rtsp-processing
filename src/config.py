@@ -5,6 +5,8 @@ Centralized configuration management for the RTSP processing system.
 Loads and validates environment variables and provides a config object.
 """
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -68,6 +70,10 @@ class Config:
 
     # Notification Settings
     NOTIFICATION_TARGET = _env_str("NOTIFICATION_TARGET", "both").lower()
+    # Mutable switches the dashboard writes; see runtime_settings.py.
+    RUNTIME_SETTINGS_PATH = _env_str(
+        "RUNTIME_SETTINGS_PATH",
+        str(Path(__file__).resolve().parents[1] / "runtime_settings.json"))
     GOOGLE_DEVICE_IP = _env_optional_str("GOOGLE_DEVICE_IP")
     GOOGLE_DEVICE_NAME = _env_str("GOOGLE_DEVICE_NAME", "Kitchen display")
     BROADCAST_VOLUME = _env_float("BROADCAST_VOLUME", 1.0)

@@ -19,18 +19,18 @@ from collections.abc import Mapping, Sequence
 import streamlit as st
 
 STATUS_STYLES = {
-    "person_confirmed": ("ok", "✅", "Person confirmed"),
-    "person_not_confirmed": ("warn", "🚫", "No person"),
-    "no_person": ("muted", "👁️", "No person"),
-    "saved": ("info", "📸", "Saved"),
-    "detected": ("ok", "📸", "Detected"),
-    "completed": ("ok", "✅", "Completed"),
-    "healthy": ("ok", "✅", "Healthy"),
-    "unhealthy": ("error", "⚠️", "Unavailable"),
-    "error": ("error", "⚠️", "Error"),
-    "hourly_cap": ("warn", "⏳", "Hourly cap"),
-    "token_budget": ("warn", "🔋", "Token budget"),
-    "cooldown": ("muted", "⏱️", "Cooldown"),
+    "person_confirmed": ("ok", "Person confirmed"),
+    "person_not_confirmed": ("warn", "No person"),
+    "no_person": ("muted", "No person"),
+    "saved": ("info", "Saved"),
+    "detected": ("ok", "Detected"),
+    "completed": ("ok", "Completed"),
+    "healthy": ("ok", "Healthy"),
+    "unhealthy": ("error", "Unavailable"),
+    "error": ("error", "Error"),
+    "hourly_cap": ("warn", "Hourly cap"),
+    "token_budget": ("warn", "Token budget"),
+    "cooldown": ("muted", "Cooldown"),
 }
 
 STATUS_ICONS = {
@@ -172,6 +172,66 @@ _CSS = """
   }
   .atlas-facts dd { margin: 0; font-size: 0.85rem; text-align: right; overflow-wrap: anywhere; }
 
+  /* Capture tiles (Overview, Detections): the whole card is the button,
+     with a hover cue. */
+  [data-testid="stMarkdownContainer"] p.atlas-capture-meta {
+    margin: 0.4rem 0 0;
+    font: 11px/1.6 var(--atlas-mono);
+    color: var(--atlas-muted);
+  }
+  /* The live table's icon column holds data URLs; the page offers a clean CSV. */
+  .st-key-live-event-table [data-testid="stElementToolbar"] button[aria-label="Download as CSV"] {
+    display: none;
+  }
+  [class*="st-key-capture-tile-"] { position: relative; }
+  [class*="st-key-capture-tile-"] [data-testid="stElementContainer"]:has([data-testid="stButton"]) {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"],
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button {
+    width: 100%;
+    height: 100%;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button {
+    position: relative;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    color: transparent;
+    cursor: zoom-in;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button:hover {
+    background: rgba(24, 86, 121, 0.08);
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button:focus-visible {
+    outline: 2px solid var(--atlas-ink);
+    outline-offset: -2px;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button::after {
+    content: "Open details" / "";
+    position: absolute;
+    right: 0.55rem;
+    top: 0.55rem;
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--atlas-line);
+    border-radius: 999px;
+    background: rgba(250, 248, 244, 0.94);
+    color: var(--atlas-ink);
+    font: 11px/1.5 var(--atlas-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button:hover::after,
+  [class*="st-key-capture-tile-"] [data-testid="stButton"] button:focus-visible::after {
+    opacity: 1;
+  }
+  [class*="st-key-capture-tile-"] [data-testid="stImage"] { cursor: zoom-in; }
+  [class*="st-key-capture-tile-"] [data-testid="stElementToolbar"] { display: none; }
+
   .atlas-table-wrap { overflow-x: auto; }
   .atlas-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; }
   .atlas-table th:nth-child(1), .atlas-table td:nth-child(1) { width: 10rem; }
@@ -273,8 +333,8 @@ def apply_theme() -> None:
 
 def badge(status: str) -> str:
     """Return HTML for a status badge; never color-only."""
-    css, _icon, label = STATUS_STYLES.get(
-        status, ("muted", "ℹ️", status.replace("_", " ").title()))
+    css, label = STATUS_STYLES.get(
+        status, ("muted", status.replace("_", " ").title()))
     icon = STATUS_ICONS.get(status, "info")
     return (
         f'<span class="rtsp-badge rtsp-{css}">'
@@ -284,10 +344,10 @@ def badge(status: str) -> str:
 
 
 def status_label(status: str) -> str:
-    """Return a text label for a status (used in dataframes)."""
-    _css, icon, label = STATUS_STYLES.get(
-        status, ("muted", "ℹ️", status.replace("_", " ").title()))
-    return f"{icon} {label}"
+    """Return a plain text label for a status (used in dataframe cells)."""
+    _css, label = STATUS_STYLES.get(
+        status, ("muted", status.replace("_", " ").title()))
+    return label
 
 
 def page_header(title: str, eyebrow: str, description: str | None = None) -> None:
@@ -366,8 +426,8 @@ def event_table(rows: Sequence[Mapping[str, str]]) -> None:
     for row in rows:
         status = row.get("status", "")
         if status:
-            tone, _icon, label = STATUS_STYLES.get(
-                status, ("muted", "", status.replace("_", " ").title()))
+            tone, label = STATUS_STYLES.get(
+                status, ("muted", status.replace("_", " ").title()))
             icon = STATUS_ICONS.get(status, "info")
             status_cell = (
                 f'<span class="atlas-status is-{tone}">'

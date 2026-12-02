@@ -1,6 +1,7 @@
 """Unit tests for dashboard formatting and data helpers."""
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -26,9 +27,18 @@ def test_format_datetime_is_friendly():
         "Jan 02, 06:45:30 PM")
 
 
-def test_status_labels_pair_icon_and_text():
-    assert "Person confirmed" in status_label("person_confirmed")
-    assert status_label("person_confirmed").startswith("\u2705")
+def test_status_labels_are_plain_text():
+    assert status_label("person_confirmed") == "Person confirmed"
+    assert status_label("no_person") == "No person"
+
+
+def test_event_table_rows_carry_material_status_icons():
+    rows = data.event_table_rows([
+        _event(EventType.DETECTION.value, {"status": "no_person"}),
+    ])
+
+    assert rows[0]["Status"] == "No person"
+    assert rows[0]["Icon"].startswith("data:image/png;base64,")
 
 
 def test_event_rows_include_status_and_detail():
@@ -113,6 +123,115 @@ def test_image_entries_prefers_the_thumbnail(tmp_path, monkeypatch):
     assert entries[0]["name"] == capture.name
     assert Path(entries[0]["thumbnail"]).parent.name == ".thumbs"
     assert entries[0]["detected"] is True
+
+
+def test_recent_confirmed_entries_keeps_only_the_newest_detected(
+        tmp_path, monkeypatch):
+    from src.config import Config
+
+    images = tmp_path / "images"
+    images.mkdir()
+    names = [
+        "capture_1.jpg",
+        "capture_2_Detected.jpg",
+        "capture_3_Detected.jpg",
+        "capture_4_Detected.jpg",
+        "capture_5_Detected.jpg",
+    ]
+    for index, name in enumerate(names):
+        path = images / name
+        path.write_bytes(b"x")
+        os.utime(path, (1_700_000_000 + index, 1_700_000_000 + index))
+    monkeypatch.setattr(Config, "IMAGES_DIR", str(images))
+
+    entries = data.recent_confirmed_entries(limit=3)
+
+    assert [entry["name"] for entry in entries] == [
+        "capture_5_Detected.jpg", "capture_4_Detected.jpg",
+        "capture_3_Detected.jpg"]
+    assert all(entry["detected"] for entry in entries)
+
+
+def test_capture_details_collects_detection_analysis_and_notification(tmp_path):
+    from src.event_store import EventStore
+
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        for event_type, payload in [
+            (EventType.IMAGE, {"status": "saved",
+                               "path": "images/capture_7.jpg"}),
+            (EventType.DETECTION, {"status": "person_confirmed",
+                                   "description": "A person at the door."}),
+            (EventType.ANALYSIS, {
+                "status": "completed", "description": "A person at the door.",
+                "provider": "deepseek", "model": "deepseek-flash",
+                "latency_ms": 1234.5, "input_tokens": 300, "output_tokens": 20}),
+            (EventType.NOTIFICATION, {
+                "success": True, "message": "Person detected.",
+                "target": "google_hub",
+                "path": "images/capture_7_Detected.jpg"}),
+        ]:
+            store.append({"timestamp": datetime.now().isoformat(),
+                          "type": event_type.value, "data": payload,
+                          "frame_id": "frame-7", "run_id": "run-1"})
+
+        details = data.capture_details(
+            store, "images/capture_7_Detected.jpg")
+    finally:
+        store.close()
+
+    assert details["frame"] == "frame-7"
+    assert details["detection"] == "A person at the door."
+    assert details["analysis"]["provider"] == "deepseek"
+    assert details["analysis"]["input_tokens"] == 300
+    assert details["notification"]["target"] == "google_hub"
+    assert details["notification"]["success"] is True
+
+
+def test_event_image_path_resolves_renamed_capture_from_frame(tmp_path):
+    from src.event_store import EventStore
+
+    images = tmp_path / "images"
+    images.mkdir()
+    detected = images / "capture_7_Detected.jpg"
+    detected.write_bytes(b"x")
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        for event_type, payload in [
+            (EventType.ANALYSIS, {
+                "status": "completed",
+                "path": str(images / "capture_7.jpg")}),
+            (EventType.DETECTION, {
+                "status": "person_confirmed",
+                "description": "A person at the door."}),
+        ]:
+            store.append({"timestamp": datetime.now().isoformat(),
+                          "type": event_type.value, "data": payload,
+                          "frame_id": "frame-7", "run_id": "run-1"})
+
+        analysis = store.recent(event_type="analysis")[0]
+        detection = store.recent(event_type="detection")[0]
+
+        assert data.event_image_path(store, analysis) == str(detected)
+        assert data.event_image_path(store, detection) == str(detected)
+    finally:
+        store.close()
+
+
+def test_event_image_path_is_none_without_a_saved_capture(tmp_path):
+    from src.event_store import EventStore
+
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        store.append({"timestamp": datetime.now().isoformat(),
+                      "type": EventType.DETECTION.value,
+                      "data": {"status": "no_person", "method": "YOLO"},
+                      "frame_id": "frame-8", "run_id": "run-1"})
+        detection = store.recent(event_type="detection")[0]
+
+        assert data.event_image_path(store, detection) is None
+    finally:
+        store.close()
 
 
 def test_load_events_falls_back_to_events_json(monkeypatch, tmp_path):

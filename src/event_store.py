@@ -297,6 +297,39 @@ class EventStore:
             "output_tokens": int(row["output_tokens"] or 0),
         }
 
+    def events_for_frame(self, frame_id: str) -> list[dict[str, Any]]:
+        """Return every event recorded for one capture cycle, oldest first."""
+        rows = self._connect().execute(
+            "SELECT * FROM events WHERE frame_id = ? ORDER BY id",
+            (frame_id,),
+        ).fetchall()
+        return [_row_to_event(row) for row in rows]
+
+    def events_for_image(self, image_path: str) -> list[dict[str, Any]]:
+        """Return every event tied to one capture, oldest first.
+
+        The saved image and the renamed ``_Detected`` copy share a prefix, so a
+        name match finds both. Frame correlation then pulls in events that omit
+        the path (analysis failures, detection decisions) so the detail view
+        has the full story even for old rows.
+        """
+        stem = os.path.basename(image_path).replace("_Detected", "")
+        escaped = (stem.replace("\\", "\\\\").replace("%", "\\%")
+                   .replace("_", "\\_"))
+        rows = self._connect().execute(
+            "SELECT * FROM events WHERE payload LIKE ? ESCAPE '\\' ORDER BY id",
+            (f"%{escaped}%",),
+        ).fetchall()
+        frame_ids = {row["frame_id"] for row in rows if row["frame_id"]}
+        if frame_ids:
+            placeholders = ", ".join("?" for _ in frame_ids)
+            rows = list(rows) + self._connect().execute(
+                f"SELECT * FROM events WHERE frame_id IN ({placeholders})",
+                tuple(frame_ids),
+            ).fetchall()
+        events = {row["id"]: _row_to_event(row) for row in rows}
+        return [events[key] for key in sorted(events)]
+
     def latest_notification(self, image_path: str) -> Optional[dict[str, Any]]:
         """Return the newest notification event that references an image path."""
         rows = self._connect().execute(

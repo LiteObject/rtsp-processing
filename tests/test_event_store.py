@@ -158,6 +158,49 @@ def test_token_totals_are_zero_without_analysis_rows(tmp_path):
         store.close()
 
 
+def test_events_for_frame_returns_the_cycle(tmp_path):
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        store.append(_event(EventType.IMAGE.value, path="a.jpg",
+                            frame_id="frame-2"))
+        store.append(_event(EventType.ANALYSIS.value, path="a.jpg",
+                            frame_id="frame-2"))
+        store.append(_event(EventType.IMAGE.value, path="b.jpg",
+                            frame_id="frame-3"))
+
+        events = store.events_for_frame("frame-2")
+
+        assert [event["type"] for event in events] == ["image", "analysis"]
+    finally:
+        store.close()
+
+
+def test_events_for_image_correlates_frame_and_name_variants(tmp_path):
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        store.append(_event(EventType.IMAGE.value, status="saved",
+                            path="images/capture_9.jpg", frame_id="frame-9"))
+        store.append({"timestamp": datetime.now().isoformat(),
+                      "type": "analysis",
+                      "data": {"status": "completed",
+                               "description": "A person at the door."},
+                      "frame_id": "frame-9", "run_id": "run-1"})
+        store.append(_event(EventType.IMAGE.value, status="detected",
+                            path="images/capture_9_Detected.jpg",
+                            frame_id="frame-9"))
+        store.append(_event(EventType.NOTIFICATION.value, status="sent",
+                            path="images/capture_10_Detected.jpg",
+                            frame_id="frame-10"))
+
+        events = store.events_for_image("images/capture_9_Detected.jpg")
+
+        assert [event["type"] for event in events] == [
+            "image", "analysis", "image"]
+        assert all(event["frame_id"] == "frame-9" for event in events)
+    finally:
+        store.close()
+
+
 def test_append_prunes_without_deadlocking(tmp_path):
     """Pruning every 500 appends used to re-enter a non-reentrant lock."""
     store = EventStore(str(tmp_path / "events.db")).initialize()

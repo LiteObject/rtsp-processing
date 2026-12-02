@@ -9,6 +9,7 @@ import time
 from datetime import date
 from typing import Any, Callable, Dict, Optional
 
+from . import runtime_settings
 from .config import Config
 from .computer_vision import person_boxes_yolov8_frame
 from .event_broadcaster import broadcaster
@@ -424,6 +425,11 @@ class AsyncRTSPProcessingService:
             "description", "Person detection unknown")
         message = self.config.BROADCAST_MESSAGE_TEMPLATE.format(
             desc=announcement, announcement=announcement)
+
+        if not runtime_settings.notifications_enabled():
+            self.logger.info(
+                "Announcements are disabled in settings; skipping: %s", message)
+            return
 
         success = await self.dispatcher.notify(message, self.notification_target)
 

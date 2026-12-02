@@ -71,6 +71,7 @@ Thumbs.db
 Desktop.ini
 
 # Other
+runtime_settings.json
 *.sqlite3
 *.db
 *.db-shm

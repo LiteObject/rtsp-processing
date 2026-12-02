@@ -168,6 +168,30 @@ async def test_confirmed_person_renames_image_and_notifies(service, monkeypatch)
 
 
 @pytest.mark.anyio
+async def test_muted_announcements_skip_the_dispatcher(service, monkeypatch):
+    """Disabling notifications in settings suppresses the dispatch, not analysis."""
+    processing, recorder = service
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True,
+                "status": "person",
+                "announcement": "Someone is at the door.",
+                "description": "Someone is at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    monkeypatch.setattr(
+        services.runtime_settings, "notifications_enabled", lambda: False)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    assert processing.dispatcher.messages == []
+    assert _events_of(recorder, "notification") == []
+    assert _events_of(recorder, "image", "detected")
+
+
+@pytest.mark.anyio
 async def test_repeated_track_is_throttled(service, monkeypatch):
     processing, recorder = service
     monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)

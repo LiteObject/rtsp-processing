@@ -8,7 +8,10 @@ import types
 
 import pytest
 
+from src import google_broadcast, runtime_settings
+from src.config import Config
 from src.notification_dispatcher import (
+    GoogleHubProvider,
     LocalSpeakerProvider,
     NotificationDispatcher,
     NotificationTarget,
@@ -218,3 +221,25 @@ def test_windows_playback_failure_is_reported(monkeypatch, tmp_path):
     provider = LocalSpeakerProvider(tts_service=FakeTTS(audio_file))
 
     assert provider._play_audio_file(str(audio_file)) is False
+
+
+@pytest.mark.anyio
+async def test_google_hub_uses_the_runtime_volume_override(monkeypatch, tmp_path):
+    """The dashboard volume applies to the next announcement, not at startup."""
+    monkeypatch.setattr(Config, "RUNTIME_SETTINGS_PATH",
+                        str(tmp_path / "runtime_settings.json"))
+    runtime_settings.set_chromecast_volume(0.3)
+
+    captured = {}
+
+    async def fake_broadcast(message, ip, volume=1.0, **kwargs):
+        captured.update(message=message, ip=ip, volume=volume)
+        return True
+
+    monkeypatch.setattr(
+        google_broadcast, "send_message_to_google_hub_async", fake_broadcast)
+    provider = GoogleHubProvider("192.0.2.10", "Test hub", volume=1.0,
+                                 speech_rate=2.0)
+
+    assert await provider.send_notification_async("hello") is True
+    assert captured == {"message": "hello", "ip": "192.0.2.10", "volume": 0.3}

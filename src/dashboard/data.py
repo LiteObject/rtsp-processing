@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from src.config import Config
-from src.event_schema import get_image_path
+from src.dashboard.icons import status_icon_url
+from src.event_schema import EventType, get_image_path
 from src.event_store import EventStore, StoreUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -44,7 +45,7 @@ def redact_secrets(text: Any) -> str:
     return _SECRET_PATTERN.sub(replace, str(text))
 
 
-def format_datetime_friendly(value: Any) -> str:
+def format_datetime_friendly(value: Any, include_seconds: bool = True) -> str:
     """Render a datetime (or ISO string) as ``Jan 02, 06:45:30 PM``."""
     if value is None:
         return "None"
@@ -53,7 +54,8 @@ def format_datetime_friendly(value: Any) -> str:
             value = datetime.fromisoformat(value)
         except ValueError:
             return value
-    return value.strftime("%b %d, %I:%M:%S %p")
+    pattern = "%b %d, %I:%M:%S %p" if include_seconds else "%b %d, %I:%M %p"
+    return value.strftime(pattern)
 
 
 def mask_value(name: str, value: Any) -> str:
@@ -173,21 +175,35 @@ def _event_fields(event: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def event_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Shape events for ``st.dataframe``."""
+def _event_row(event: dict[str, Any],
+               include_icon: bool = False) -> dict[str, str]:
+    """Shape one event for a dataframe, optionally with a status icon."""
     from src.dashboard.theme import status_label
 
-    rows = []
-    for event in events:
-        fields = _event_fields(event)
-        rows.append({
-            "Time": fields["time"],
-            "Type": fields["type"],
-            "Status": status_label(fields["status"]) if fields["status"] else "",
-            "Detail": fields["detail"],
-            "Frame": fields["frame"],
-        })
-    return rows
+    fields = _event_fields(event)
+    row = {
+        "Time": fields["time"],
+        "Type": fields["type"],
+    }
+    if include_icon:
+        row["Icon"] = (status_icon_url(fields["status"])
+                       if fields["status"] else "")
+    row.update({
+        "Status": status_label(fields["status"]) if fields["status"] else "",
+        "Detail": fields["detail"],
+        "Frame": fields["frame"],
+    })
+    return row
+
+
+def event_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Shape events for ``st.dataframe``."""
+    return [_event_row(event) for event in events]
+
+
+def event_table_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Shape events for the selectable live table with status icons."""
+    return [_event_row(event, include_icon=True) for event in events]
 
 
 def event_feed_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -195,14 +211,22 @@ def event_feed_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
     return [_event_fields(event) for event in events]
 
 
-def image_entries(limit: int = 60) -> list[dict[str, Any]]:
-    """List the newest captures with a thumbnail path when one exists."""
+def image_entries(limit: int = 60,
+                  detected_only: bool = False) -> list[dict[str, Any]]:
+    """List the newest captures with a thumbnail path when one exists.
+
+    With ``detected_only`` only frames the vision model confirmed are
+    returned, which is what the overview's recent row shows.
+    """
     directory = Path(Config.IMAGES_DIR)
     if not directory.is_dir():
         return []
+    paths = directory.glob("capture_*.jpg")
+    if detected_only:
+        paths = (path for path in paths if "_Detected" in path.name)
     entries = []
-    for path in sorted(directory.glob("capture_*.jpg"),
-                       key=lambda item: item.stat().st_mtime, reverse=True)[:limit]:
+    for path in sorted(paths, key=lambda item: item.stat().st_mtime,
+                       reverse=True)[:limit]:
         thumb = directory / ".thumbs" / path.name
         entries.append({
             "path": str(path),
@@ -213,6 +237,11 @@ def image_entries(limit: int = 60) -> list[dict[str, Any]]:
             "detected": "_Detected" in path.name,
         })
     return entries
+
+
+def recent_confirmed_entries(limit: int = 3) -> list[dict[str, Any]]:
+    """Return the newest captures confirmed by the vision model."""
+    return image_entries(limit=limit, detected_only=True)
 
 
 def tail_log(path: str, lines: int = 200,
@@ -232,24 +261,72 @@ def tail_log(path: str, lines: int = 200,
     return selected
 
 
-def message_for_image(store: Optional[EventStore],
-                      image_path: str) -> Optional[str]:
-    """Return the newest announcement that referenced a capture."""
+def capture_details(store: Optional[EventStore],
+                    image_path: str) -> dict[str, Any]:
+    """Collect the detection, analysis, and announcement for one capture."""
+    details: dict[str, Any] = {
+        "frame": None,
+        "detection": None,
+        "analysis": {},
+        "notification": {},
+    }
     if store is None:
-        return None
-    event = store.latest_notification(image_path)
-    if not event:
-        return None
-    data = event.get("data", {})
-    return f"{data.get('message', '')} ({data.get('target', 'unknown')})"
-
-
-def latest_capture_path() -> Optional[str]:
-    """Return the newest capture for the overview page."""
-    entries = image_entries(limit=1)
-    return entries[0]["path"] if entries else None
+        return details
+    for event in store.events_for_image(image_path):
+        payload = event.get("data") or {}
+        if event.get("frame_id") and not details["frame"]:
+            details["frame"] = event["frame_id"]
+        event_type = event.get("type")
+        if (event_type == EventType.DETECTION.value
+                and payload.get("status") == "person_confirmed"):
+            details["detection"] = payload.get("description")
+        elif (event_type == EventType.ANALYSIS.value
+              and payload.get("status") == "completed"):
+            details["analysis"] = {
+                "description": payload.get("description"),
+                "provider": payload.get("provider"),
+                "model": payload.get("model"),
+                "latency_ms": payload.get("latency_ms"),
+                "input_tokens": payload.get("input_tokens"),
+                "output_tokens": payload.get("output_tokens"),
+            }
+        elif event_type == EventType.NOTIFICATION.value:
+            details["notification"] = {
+                "success": payload.get("success"),
+                "message": payload.get("message"),
+                "target": payload.get("target"),
+            }
+    return details
 
 
 def event_path(event: dict[str, Any]) -> Optional[str]:
     """Convenience wrapper around the shared payload helper."""
     return get_image_path(event.get("data", {}))
+
+
+def event_image_path(store: Optional[EventStore],
+                     event: dict[str, Any]) -> Optional[str]:
+    """Return an existing capture path for an event.
+
+    Confirmed captures are renamed to ``*_Detected.jpg`` after analysis, so an
+    analysis event's stored path may no longer exist. The frame id links every
+    event in the cycle, which also covers detections that omit the path.
+    """
+    candidates: list[str] = []
+
+    def add(path: Optional[str]) -> None:
+        if not path:
+            return
+        candidates.append(path)
+        stem, ext = os.path.splitext(path)
+        candidates.append(f"{stem}_Detected{ext}")
+
+    add(event_path(event))
+    frame_id = event.get("frame_id")
+    if store is not None and frame_id:
+        for frame_event in reversed(store.events_for_frame(frame_id)):
+            add(event_path(frame_event))
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None

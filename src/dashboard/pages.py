@@ -21,7 +21,7 @@ from typing import Any, Optional
 import altair as alt
 import streamlit as st
 
-from src import health_checks
+from src import health_checks, runtime_settings
 from src.config import Config
 from src.dashboard import data
 from src.dashboard.theme import (
@@ -106,6 +106,7 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
     failures = metrics.get("notification_failures", 0)
     rtsp = Config.RTSP_URL
     target = Config.NOTIFICATION_TARGET
+    muted = not runtime_settings.notifications_enabled()
     vision = (f"{Config.VISION_PROVIDER} · "
               f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}")
     return [
@@ -131,8 +132,10 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
             "index": "04",
             "name": "Announce",
             "state": ("warn" if failures
+                      else "muted" if muted
                       else "ok" if notifications else "muted"),
-            "note": (f"{target} · {notifications:,} sent · {failures:,} failed"
+            "note": ("muted in Settings" if muted
+                     else f"{target} · {notifications:,} sent · {failures:,} failed"
                      if notifications or failures else f"{target} · none yet"),
         },
     ]
@@ -172,8 +175,38 @@ def _activity_chart(activity: list[dict[str, Any]]) -> alt.Chart:
     )
 
 
+def _capture_tile(entry: dict, store: Optional[EventStore], meta: str,
+                  caption: Optional[str] = None) -> None:
+    """One capture card; clicking anywhere on it opens the detail dialog."""
+    with st.container(key=f"capture-tile-{entry['name']}"):
+        st.image(entry["thumbnail"], caption=caption,
+                 use_container_width=True)
+        st.markdown(f'<p class="atlas-capture-meta">{meta}</p>',
+                    unsafe_allow_html=True)
+        if st.button(f"View details for {entry['name']}",
+                     key=f"open-capture-{entry['name']}"):
+            show_capture(entry, store)
+
+
+def _recent_confirmed(store: Optional[EventStore]) -> None:
+    """Render the newest confirmed captures as clickable tiles."""
+    entries = data.recent_confirmed_entries(limit=3)
+    if not entries:
+        st.info("No confirmed captures yet. Frames appear here as soon as the "
+                "vision model confirms a person.")
+        return
+    columns = st.columns(len(entries), gap="medium")
+    for column, entry in zip(columns, entries, strict=True):
+        with column:
+            captured = data.format_datetime_friendly(
+                entry["modified"], include_seconds=False)
+            _capture_tile(entry, store, f"{captured}<br>✅ confirmed")
+    st.caption("Click a capture to open the full frame with its metadata "
+               "and analysis details.")
+
+
 def overview() -> None:
-    """KPI row, pipeline strip, 24 h activity, latest capture, and provider."""
+    """Recent confirmed captures, KPIs, pipeline, and 24 h activity."""
     apply_theme()
     store, _error = _store()
     metrics = _metrics(store)
@@ -182,6 +215,9 @@ def overview() -> None:
         "MONITOR / LAST 24 HOURS",
         "Capture, analysis, and announcement state from the event store.",
     )
+
+    section_header("Recent confirmed", "CAPTURES / LAST THREE")
+    _recent_confirmed(store)
 
     by_type = metrics.get("by_type", {})
     notifications = metrics.get("notifications", 0)
@@ -220,37 +256,6 @@ def overview() -> None:
                     "`python -m src.app --with-ui` or `python -m src.app`.")
     else:
         st.info("The event database is not available yet, so charts are empty.")
-
-    last_error = store.last_error() if store is not None else None
-    left, right = st.columns([2, 1], gap="large")
-    with left:
-        section_header("Latest capture", "NEWEST")
-        latest = data.latest_capture_path()
-        if latest:
-            st.image(latest, caption=os.path.basename(latest),
-                     use_container_width=True)
-        else:
-            st.info("No captures yet.")
-    with right:
-        section_header("Provider", "EFFECTIVE CONFIG")
-        facts([
-            ("Vision", f"{Config.VISION_PROVIDER} · "
-                       f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}"),
-            ("Fallback", Config.VISION_FALLBACK_PROVIDER),
-            ("Notify", Config.NOTIFICATION_TARGET),
-            ("Audio", Config.CAST_AUDIO_SOURCE),
-        ])
-        if last_error:
-            detail = data.redact_secrets(
-                data.event_rows([last_error])[0]["Detail"] or "No detail recorded")
-            st.markdown(
-                '<p class="atlas-eyebrow atlas-eyebrow--spaced">LAST PROBLEM</p>',
-                unsafe_allow_html=True)
-            st.caption(detail[:180] + ("…" if len(detail) > 180 else ""))
-            with st.expander("Full error"):
-                st.code(data.redact_secrets(json.dumps(
-                    last_error.get("data", {}), indent=2, default=str)),
-                    language="text")
 
 
 def live_events() -> None:
@@ -293,15 +298,41 @@ def live_events() -> None:
         if not events:
             st.info("No events match the current filters.")
             return
-        rows = data.event_feed_rows(events)
-        event_table(rows)
-        st.caption(f"Page {page + 1} • showing {len(events)} events")
+        rows = data.event_table_rows(events)
+        table: Any = st.dataframe(
+            rows,
+            key="live-event-table",
+            hide_index=True,
+            use_container_width=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            column_config={
+                "Time": st.column_config.TextColumn("Time", width="medium"),
+                "Type": st.column_config.TextColumn("Type", width="small"),
+                "Icon": st.column_config.ImageColumn("", width="small"),
+                "Status": st.column_config.TextColumn("Status", width="medium"),
+                "Detail": st.column_config.TextColumn("Detail", width="large"),
+                "Frame": st.column_config.TextColumn("Frame", width="medium"),
+            },
+        )
+        selection = table.selection.rows
+        if selection and selection[0] < len(events):
+            event = events[selection[0]]
+            signature = (page, event.get("id"))
+            if st.session_state.get("live_event_opened") != signature:
+                st.session_state.live_event_opened = signature
+                show_event(event, store)
+        else:
+            st.session_state.live_event_opened = None
+        st.caption(f"Page {page + 1} • showing {len(events)} events. "
+                   "Select a row (leftmost checkbox) to open its full image "
+                   "and details.")
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["Time", "Type", "Status", "Detail", "Frame"])
         for row in rows:
-            writer.writerow([row["time"], row["type"], row["status"],
-                             row["detail"], row["frame"]])
+            writer.writerow([row["Time"], row["Type"], row["Status"],
+                             row["Detail"], row["Frame"]])
         st.download_button(
             "Download page (CSV)", buffer.getvalue(),
             file_name=f"events-page-{page + 1}.csv", mime="text/csv")
@@ -338,38 +369,142 @@ def detections() -> None:
     only_detected = st.checkbox("Only confirmed detections", value=False)
     visible = [entry for entry in entries if entry["detected"] or not only_detected]
 
+    st.caption("Click a capture to open the full frame with its metadata "
+               "and analysis details.")
+
     columns = st.columns(3, gap="medium")
     for index, entry in enumerate(visible):
         with columns[index % 3]:
-            st.image(entry["thumbnail"], caption=entry["name"],
-                     use_container_width=True)
+            meta = (f"{data.format_datetime_friendly(entry['modified'])} • "
+                    f"{entry['size_kb']} KB"
+                    + (" • ✅ confirmed" if entry["detected"] else ""))
+            _capture_tile(entry, store, meta, caption=entry["name"])
+
+
+def _eyebrow(text: str) -> None:
+    st.markdown(
+        f'<p class="atlas-eyebrow atlas-eyebrow--spaced">{text}</p>',
+        unsafe_allow_html=True)
+
+
+def _analysis_section(details: dict[str, Any]) -> None:
+    """Render provider telemetry recorded on the analysis event."""
+    analysis = details.get("analysis") or {}
+    telemetry = []
+    if analysis.get("provider"):
+        telemetry.append((
+            "Provider",
+            f"{analysis['provider']} · {analysis.get('model') or 'default'}"))
+    if analysis.get("latency_ms") is not None:
+        telemetry.append((
+            "Latency", f"{float(analysis['latency_ms']):,.0f} ms"))
+    if (analysis.get("input_tokens") is not None
+            or analysis.get("output_tokens") is not None):
+        telemetry.append((
+            "Tokens",
+            f"{int(analysis.get('input_tokens') or 0):,} in / "
+            f"{int(analysis.get('output_tokens') or 0):,} out"))
+    if telemetry:
+        _eyebrow("ANALYSIS")
+        facts(telemetry)
+
+
+def _announcement_section(details: dict[str, Any]) -> None:
+    """Render the announcement and its delivery outcome."""
+    notification = details.get("notification") or {}
+    announcement = notification.get("message") or details.get("detection")
+    if announcement:
+        _eyebrow("ANNOUNCEMENT")
+        st.write(announcement)
+        if notification:
+            target = notification.get("target") or "unknown target"
             st.caption(
-                f"{data.format_datetime_friendly(entry['modified'])} • "
-                f"{entry['size_kb']} KB"
-                + (" • ✅ confirmed" if entry["detected"] else ""))
-            if st.button("Details", key=f"details-{entry['name']}",
-                         use_container_width=True):
-                show_detection(entry, store, data.message_for_image(
-                    store, entry["path"]))
-
-
-@st.dialog("Detection")
-def show_detection(entry: dict, _store: Optional[EventStore],
-                   message: str | None) -> None:
-    """Modal detail view for one capture."""
-    st.image(entry["path"], use_container_width=True)
-    facts([
-        ("File", entry["name"]),
-        ("Captured", data.format_datetime_friendly(entry["modified"])),
-        ("Size", f"{entry['size_kb']} KB"),
-    ])
-    if message:
-        st.markdown('<p class="atlas-eyebrow atlas-eyebrow--spaced">ANNOUNCEMENT</p>',
-                    unsafe_allow_html=True)
-        st.write(message)
+                f"{'✅ Sent' if notification.get('success') else '⚠️ Not sent'} "
+                f"to {target}")
+        else:
+            st.caption("No notification was recorded for this capture.")
     else:
         st.caption("No notification recorded for this capture.")
-    st.caption("Provider details are recorded on the analysis events.")
+
+
+def _payload_detail(payload: dict[str, Any]) -> str:
+    """Return the human-readable part of an event payload, redacted."""
+    detail = (payload.get("description") or payload.get("message")
+              or payload.get("method") or payload.get("target")
+              or payload.get("reason") or "")
+    return data.redact_secrets(str(detail))
+
+
+@st.dialog("Capture details", width="large")
+def show_capture(entry: dict, store: Optional[EventStore]) -> None:
+    """Modal with the full frame, capture metadata, and recorded details."""
+    details = data.capture_details(store, entry["path"])
+    analysis = details.get("analysis") or {}
+    description = analysis.get("description")
+    image_col, info_col = st.columns([3, 2], gap="large")
+    with image_col:
+        st.image(entry["path"], use_container_width=True)
+        st.caption(entry["name"])
+        if description:
+            _eyebrow("DESCRIPTION")
+            st.write(description)
+    with info_col:
+        facts([
+            ("Captured", data.format_datetime_friendly(entry["modified"])),
+            ("Size", f"{entry['size_kb']} KB"),
+            ("Confirmed", "✅ yes" if entry["detected"] else "not confirmed"),
+            ("Frame", details.get("frame") or "not recorded"),
+        ])
+        _analysis_section(details)
+        _announcement_section(details)
+
+
+@st.dialog("Event details", width="large")
+def show_event(event: dict, store: Optional[EventStore]) -> None:
+    """Modal with the clicked event, its capture, and recorded details."""
+    payload = event.get("data") or {}
+    image_path = data.event_image_path(store, event)
+    details = data.capture_details(store, image_path) if image_path else {}
+    analysis = details.get("analysis") or {}
+    description = analysis.get("description")
+    row = data.event_rows([event])[0]
+    detail = _payload_detail(payload)
+
+    def event_facts() -> None:
+        facts([
+            ("Time", row["Time"]),
+            ("Type", row["Type"]),
+            ("Status", row["Status"] or "—"),
+            ("Frame", row["Frame"] or "—"),
+        ])
+
+    def event_detail() -> None:
+        known = {description, details.get("detection"),
+                 (details.get("notification") or {}).get("message")}
+        if detail and detail not in known:
+            _eyebrow("EVENT")
+            st.write(detail)
+        with st.expander("Payload"):
+            st.code(data.redact_secrets(json.dumps(
+                payload, indent=2, default=str)), language="json")
+
+    if image_path:
+        image_col, info_col = st.columns([3, 2], gap="large")
+        with image_col:
+            st.image(image_path, use_container_width=True)
+            st.caption(os.path.basename(image_path))
+            if description:
+                _eyebrow("DESCRIPTION")
+                st.write(description)
+        with info_col:
+            event_facts()
+            _analysis_section(details)
+            _announcement_section(details)
+            event_detail()
+    else:
+        event_facts()
+        st.caption("No capture image is attached to this event.")
+        event_detail()
 
 
 def health() -> None:
@@ -417,7 +552,10 @@ def health() -> None:
     ])
 
     st.divider()
-    st.caption("Send a test announcement (opt-in, speaks on the real devices).")
+    if runtime_settings.notifications_enabled():
+        st.caption("Send a test announcement (opt-in, speaks on the real devices).")
+    else:
+        st.caption("Announcements are muted in Settings; this explicit test still speaks.")
     if st.checkbox("I want to send a test notification"):
         if st.button("Send test notification"):
             dispatcher = NotificationDispatcher(
@@ -453,13 +591,53 @@ def logs() -> None:
 
 
 def settings() -> None:
-    """Masked configuration and data-handling notes."""
+    """Live notification switch, masked configuration, and data-handling notes."""
     apply_theme()
     page_header(
         "Settings",
-        "CONFIG / READ ONLY",
-        "Change values in .env and restart the worker.",
+        "CONFIG / LIVE SWITCH",
+        "The notification switch and volume apply immediately; other values "
+        "come from .env and apply after a worker restart.",
     )
+
+    section_header("Notifications", "LIVE")
+    enabled = runtime_settings.notifications_enabled()
+    requested = st.toggle(
+        "Enable person-detection announcements",
+        value=enabled,
+        help="Muting stops announcements on every target immediately. "
+             "Capture and analysis keep running.")
+    if requested != enabled:
+        try:
+            runtime_settings.set_notifications_enabled(requested)
+        except OSError as exc:
+            st.error(f"Could not save the notification switch: {exc}")
+        else:
+            st.rerun()
+
+    default_volume = Config.BROADCAST_VOLUME
+    current_volume = runtime_settings.chromecast_volume(default_volume)
+    volume_percent = st.slider(
+        "Chromecast announcement volume",
+        min_value=0, max_value=100,
+        value=round(current_volume * 100), step=5,
+        help="Set on the Google Home/Cast device before each announcement.")
+    if volume_percent != round(current_volume * 100):
+        try:
+            runtime_settings.set_chromecast_volume(volume_percent / 100)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not save the volume: {exc}")
+        else:
+            st.rerun()
+
+    st.caption(
+        f"Target: `{Config.NOTIFICATION_TARGET}` · "
+        + ("announcements are enabled." if enabled else "announcements are muted."))
+    st.caption(
+        f"Volume {volume_percent}% overrides BROADCAST_VOLUME "
+        f"({round(default_volume * 100)}%) for announcements.")
+
+    section_header("Effective configuration", "READ ONLY")
     st.dataframe(data.config_rows(), hide_index=True,
                  use_container_width=True)
 

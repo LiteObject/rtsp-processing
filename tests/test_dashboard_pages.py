@@ -45,6 +45,8 @@ def dashboard_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Config, "EVENT_STORE_PATH", str(store_path))
     monkeypatch.setattr(Config, "IMAGES_DIR", str(images))
+    monkeypatch.setattr(Config, "RUNTIME_SETTINGS_PATH",
+                        str(tmp_path / "runtime_settings.json"))
     monkeypatch.setattr(Config, "DASHBOARD_ACCESS_TOKEN", None)
     monkeypatch.setattr(Config, "EVENTS_RETENTION_DAYS", 30)
     monkeypatch.setattr(Config, "EVENTS_MAX_ROWS", 10_000)
@@ -71,11 +73,57 @@ def test_dashboard_page_renders_without_exception(page, dashboard_env):
     assert [title.value for title in at.title]
 
 
+def test_settings_offers_live_notification_controls(dashboard_env):
+    at = _run_page("settings", dashboard_env)
+
+    assert not at.exception
+    toggles = [widget for widget in at.toggle
+               if widget.label == "Enable person-detection announcements"]
+    assert toggles and toggles[0].value is True
+
+    sliders = [widget for widget in at.slider
+               if widget.label == "Chromecast announcement volume"]
+    assert sliders
+
+
 def test_overview_shows_token_telemetry(dashboard_env):
     at = _run_page("overview", dashboard_env)
 
     captions = " ".join(caption.value for caption in at.caption)
     assert "320" in captions
+
+
+def test_overview_lists_recent_confirmed_captures(dashboard_env):
+    at = _run_page("overview", dashboard_env)
+
+    markdown = " ".join(block.value for block in at.markdown)
+    assert "✅ confirmed" in markdown
+    assert any(button.label.startswith("View details")
+               for button in at.button)
+
+
+def test_detections_each_capture_opens_detail_dialog(dashboard_env):
+    at = _run_page("detections", dashboard_env)
+
+    tiles = [button for button in at.button
+             if button.label.startswith("View details")]
+    assert tiles
+
+    at = tiles[0].click().run()
+
+    assert not at.exception
+    markdown = " ".join(block.value for block in at.markdown)
+    assert "<dt>Captured</dt>" in markdown
+    assert "<dt>Frame</dt>" in markdown
+
+
+def test_live_events_rows_are_selectable(dashboard_env):
+    at = _run_page("live_events", dashboard_env)
+
+    assert not at.exception
+    assert at.dataframe
+    captions = " ".join(caption.value for caption in at.caption)
+    assert "Select a row" in captions
 
 
 def _authenticated(app: AppTest) -> bool:

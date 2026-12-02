@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
 
+from . import runtime_settings
 from .tts_service import TTSService
 
 
@@ -151,7 +152,7 @@ class GoogleHubProvider(NotificationProvider):
             success = await send_message_to_google_hub_async(
                 message,
                 self.device_ip,
-                volume=self.volume,
+                volume=runtime_settings.chromecast_volume(self.volume),
                 speech_rate=self.speech_rate,
                 friendly_name=self.friendly_name,
             )
@@ -170,7 +171,7 @@ class GoogleHubProvider(NotificationProvider):
         return send_message_to_google_hub(
             message,
             self.device_ip,
-            volume=self.volume,
+            volume=runtime_settings.chromecast_volume(self.volume),
             speech_rate=self.speech_rate,
             friendly_name=self.friendly_name,
         )

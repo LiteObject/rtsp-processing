@@ -24,11 +24,17 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
   and a `MAX_IMAGE_BYTES` byte budget for retention.
 - **SQLite event store.** WAL-mode `events.db` with indexed queries, retention
   pruning, legacy `events.json` import, and a read-only dashboard mode.
-- **Modern dashboard.** Overview (KPIs, 24 h chart, latest capture), Live events
-  (filter, search, paging, auto-refresh fragments), Detections gallery with a
+- **Modern dashboard.** Overview (three newest confirmed captures with a detail
+  dialog, KPIs, 24 h chart), Live events (filter, search, paging, auto-refresh
+  fragments, row selection with a capture detail popup), Detections gallery with a
   detail dialog, Health page with a DeepSeek probe, Logs tail, and a Settings
   page with masked config and prune controls. Optional `DASHBOARD_ACCESS_TOKEN`
   gate. Theme in `.streamlit/config.toml`.
+- **Live notification switch.** Settings → “Enable person-detection
+  announcements” mutes every target immediately via `runtime_settings.json`;
+  capture and analysis keep running while muted. A **Chromecast announcement
+  volume** slider sets the device level (overriding `BROADCAST_VOLUME`) before
+  each announcement, also without a restart.
 - **Local Cast audio.** `CAST_AUDIO_SOURCE=local` synthesizes speech with
   pyttsx3 and serves it to the device from the LAN.
 - **Cast connection reuse.** `CAST_KEEP_CONNECTION`, `CAST_CONNECTION_TTL`,

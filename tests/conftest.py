@@ -32,6 +32,7 @@ def configured(monkeypatch, tmp_path):
         "RTSP_URL": "rtsp://camera.local/stream",
         "CAPTURE_INTERVAL": 1,
         "NOTIFICATION_TARGET": "local_speaker",
+        "RUNTIME_SETTINGS_PATH": str(tmp_path / "runtime_settings.json"),
         "GOOGLE_DEVICE_IP": None,
         "GOOGLE_DEVICE_NAME": "Test display",
         "BROADCAST_VOLUME": 0.5,

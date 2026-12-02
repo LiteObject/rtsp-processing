@@ -273,6 +273,14 @@ python -m src.notification_dispatcher --test
 ```
 This sends a demo announcement and, with `--test`, a test message to every configured provider.
 
+#### Muting and volume
+Settings → **Enable person-detection announcements** mutes every target instantly,
+and **Chromecast announcement volume** (0–100%) sets the Google Home/Cast device
+level before each announcement, overriding `BROADCAST_VOLUME`.
+Both are stored in `runtime_settings.json` (`RUNTIME_SETTINGS_PATH` moves it), and
+the worker re-reads them for each announcement, so no restart is needed.
+Capture and analysis keep running while muted; the explicit test button still speaks.
+
 ### 3. Discover Google Devices
 ```sh
 python -m src.app --discover
@@ -305,12 +313,12 @@ python -m streamlit run src/ui_dashboard.py
 ```
 
 **Dashboard Features:**
-- 📊 **Overview** — confirmed persons, captures, notifications, 24 h event count, 24 h activity chart, latest capture, provider strip, and 24 h token/cost telemetry
-- 📡 **Live events** — filter by type, search payloads, page through history, pause, with auto-refreshing fragments
-- 📸 **Detections** — thumbnail gallery with a modal detail view showing the announcement, size, and time; full-size images
+- 📊 **Overview** — the three newest confirmed captures with a full-frame detail popup, confirmed persons, captures, notifications, 24 h event count, 24 h activity chart, provider strip, and 24 h token/cost telemetry
+- 📡 **Live events** — filter by type, search payloads, page through history, pause, select a row for a popup with the capture image, analysis telemetry, and announcement, with auto-refreshing fragments
+- 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
 - 📋 **Logs** — tail with level filter and download
-- ⚙️ **Settings** — masked configuration, data-handling notes, retention summary, and an explicit prune action
+- ⚙️ **Settings** — live announcement mute switch and Chromecast volume slider, masked configuration, data-handling notes, retention summary, and an explicit prune action
 - 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
 - 🎨 **Theme** — Atlas-inspired tokens in `.streamlit/config.toml` (paper/ink palette, Bahnschrift/Consolas stacks, 5.6 px radii) with KPI cards, section eyebrows, a pipeline strip, and status badges from `src/dashboard/theme.py`
 
