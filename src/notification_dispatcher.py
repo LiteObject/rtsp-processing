@@ -99,10 +99,16 @@ class LocalSpeakerProvider(NotificationProvider):
                     pass
 
     def _play_audio_file(self, audio_file: str) -> bool:
-        """Play an audio file with the platform's default player."""
+        """Play an audio file without opening a media player window."""
         system = platform.system()
         try:
             if system == "Windows":
+                # winsound plays WAVs in-process; os.startfile would launch the
+                # default audio app (e.g. Windows Media Player) with a window.
+                if audio_file.lower().endswith(".wav"):
+                    import winsound
+                    winsound.PlaySound(audio_file, winsound.SND_FILENAME)
+                    return True
                 start_file = getattr(os, "startfile", None)
                 if start_file is None:
                     raise OSError("os.startfile is unavailable")
@@ -112,7 +118,7 @@ class LocalSpeakerProvider(NotificationProvider):
             player = "afplay" if system == "Darwin" else "aplay"
             subprocess.run([player, audio_file], check=True)
             return True
-        except (OSError, subprocess.CalledProcessError) as e:
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
             logging.error("Failed to play audio file: %s", e)
             return False
 

@@ -44,6 +44,7 @@ class DetectionEvent:
     status: str
     method: Optional[str] = None
     description: Optional[str] = None
+    reason: Optional[str] = None
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"status": self.status}
@@ -51,6 +52,8 @@ class DetectionEvent:
             payload["method"] = self.method
         if self.description:
             payload["description"] = self.description
+        if self.reason:
+            payload["reason"] = self.reason
         return payload
 
 

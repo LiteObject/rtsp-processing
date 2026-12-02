@@ -132,6 +132,23 @@ class Config:
         "BROADCAST_MESSAGE_TEMPLATE", "Person detected: {desc}")
     YOLO_MODEL_PATH = _env_str("YOLO_MODEL_PATH", "yolov8n.pt")
 
+    # Person gate. YOLO is the recall stage: the vision model confirms people
+    # afterwards, and frames from real captures show the nearest subject score
+    # as low as 0.28, so the confidence stays at the Ultralytics default.
+    # Precision comes from geometry (YOLO_MIN_BOX_HEIGHT, YOLO_ROI) instead.
+    YOLO_CONF = _env_float("YOLO_CONF", 0.25)
+    YOLO_IOU = _env_float("YOLO_IOU", 0.5)
+    YOLO_IMGSZ = _env_int("YOLO_IMGSZ", 640)
+    YOLO_MAX_DET = _env_int("YOLO_MAX_DET", 20)
+    # Minimum person box height as a fraction of the frame height; this is a
+    # noise floor, not a distance filter.
+    YOLO_MIN_BOX_HEIGHT = _env_float("YOLO_MIN_BOX_HEIGHT", 0.03)
+    # Normalized polygon "x1,y1;x2,y2;..."; empty means the whole frame.
+    YOLO_ROI = _env_str("YOLO_ROI", "")
+    # Require a hit in N of the last M frames; 1 announces the first hit.
+    YOLO_MIN_HITS = _env_int("YOLO_MIN_HITS", 1)
+    YOLO_HIT_WINDOW = _env_int("YOLO_HIT_WINDOW", 3)
+
     # Event store settings (UIM-01/UIM-17)
     EVENT_STORE_PATH = _env_str("EVENT_STORE_PATH", "events.db")
     EVENTS_RETENTION_DAYS = _env_int("EVENTS_RETENTION_DAYS", 30)
@@ -297,6 +314,31 @@ class Config:
 
         if cls.DAILY_TOKEN_BUDGET < 0:
             errors.append("DAILY_TOKEN_BUDGET must be non-negative")
+
+        if not 0.0 <= cls.YOLO_CONF <= 1.0:
+            errors.append("YOLO_CONF must be between 0.0 and 1.0")
+        if not 0.0 <= cls.YOLO_IOU <= 1.0:
+            errors.append("YOLO_IOU must be between 0.0 and 1.0")
+        if cls.YOLO_IMGSZ < 32 or cls.YOLO_IMGSZ % 32:
+            errors.append("YOLO_IMGSZ must be a multiple of 32, at least 32")
+        if cls.YOLO_MAX_DET < 1:
+            errors.append("YOLO_MAX_DET must be at least 1")
+        if not 0.0 <= cls.YOLO_MIN_BOX_HEIGHT <= 1.0:
+            errors.append("YOLO_MIN_BOX_HEIGHT must be between 0.0 and 1.0")
+        if cls.YOLO_MIN_HITS < 1:
+            errors.append("YOLO_MIN_HITS must be at least 1")
+        if cls.YOLO_HIT_WINDOW < cls.YOLO_MIN_HITS:
+            errors.append("YOLO_HIT_WINDOW must be >= YOLO_MIN_HITS")
+
+        try:
+            from .person_gate import parse_roi
+        except ImportError:  # pragma: no cover - optional dependency
+            pass
+        else:
+            try:
+                parse_roi(cls.YOLO_ROI)
+            except ValueError as exc:
+                errors.append(str(exc))
 
         for name in ("VISION_INPUT_PRICE_PER_M", "VISION_OUTPUT_PRICE_PER_M"):
             if getattr(cls, name) < 0:

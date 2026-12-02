@@ -122,6 +122,31 @@ CAST_AUDIO_SOURCE=google_tts  # or local to keep speech on the LAN
 
 `.env.example` documents every setting with its default.
 
+### Person Gate
+YOLOv8 screens frames before the vision model runs. It is the **recall** stage:
+the vision model confirms people afterwards, and real captures score the nearest
+subject as low as 0.28, so `YOLO_CONF` stays at the Ultralytics default.
+Precision comes from geometry instead:
+
+```bash
+YOLO_MIN_BOX_HEIGHT=0.03   # noise floor, as a fraction of frame height
+YOLO_ROI=                  # x,y;x,y;... polygon restricted to your property
+YOLO_MIN_HITS=1            # announce on the first hit; 2 needs 2 of 3 frames
+YOLO_HIT_WINDOW=3
+```
+
+`YOLO_ROI` uses normalized coordinates (0..1) tested against the bottom-centre
+of each box, so the region survives resolution changes and ignores people in
+the sky. For a 640x360 camera looking across a sidewalk, the bottom 55% of the
+frame isolates the yard:
+
+```bash
+YOLO_ROI=0.0,0.45;1.0,0.45;1.0,1.0;0.0,1.0
+```
+
+Raising `YOLO_MIN_HITS` cuts announcements in noisy scenes but delays the first
+one by up to `(YOLO_MIN_HITS - 1) * CAPTURE_INTERVAL` seconds.
+
 `python -m src.app` validates the configuration first and exits with status 1 listing every problem, instead of failing later inside the pipeline. `--ui` only needs enough configuration to read the event store, so it starts without a complete pipeline configuration.
 
 ### Config Class
@@ -239,7 +264,7 @@ dispatcher.dispatch("Same message")   # Within 5 seconds: skipped
 - **Rate**: one setting, `SPEECH_RATE`, drives both local pyttsx3 word rate (`200 × SPEECH_RATE` WPM) and the Cast TTS URL speed.
 - **Engines**: pyttsx3 (local) and gTTS (network) are available; the best engine is chosen per platform.
 - **Threads**: pyttsx3 engines are created per worker thread and generation is serialized, so concurrent announcements cannot corrupt each other's audio.
-- **Playback**: the default player via `os.startfile` on Windows, `afplay` on macOS, `aplay` on Linux.
+- **Playback**: `winsound` on Windows (WAV files play without opening a media player window; other formats fall back to `os.startfile`), `afplay` on macOS, `aplay` on Linux.
 - **Voice**: the first available pyttsx3 voice is selected.
 
 #### Test Notifications

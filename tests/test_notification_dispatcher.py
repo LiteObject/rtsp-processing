@@ -1,11 +1,15 @@
 """Unit tests for the async, dedup-aware notification dispatcher."""
 
 import asyncio
+import platform
+import sys
 import time
+import types
 
 import pytest
 
 from src.notification_dispatcher import (
+    LocalSpeakerProvider,
     NotificationDispatcher,
     NotificationTarget,
     target_from_config,
@@ -162,3 +166,55 @@ async def test_dispatch_refuses_to_block_a_running_loop():
     dispatcher = make_dispatcher(local=FakeProvider())
 
     assert dispatcher.dispatch("hello") is False
+
+
+class FakeTTS:
+    """TTS double that returns a pre-created audio file."""
+
+    def __init__(self, audio_file):
+        self.audio_file = str(audio_file)
+
+    def generate(self, *args, **kwargs):
+        return self.audio_file
+
+
+def test_windows_wav_playback_uses_winsound(monkeypatch, tmp_path):
+    """WAV playback must not launch a media player window via os.startfile."""
+    audio_file = tmp_path / "alert.wav"
+    audio_file.write_bytes(b"RIFF")
+
+    calls = {}
+    fake_winsound = types.SimpleNamespace(
+        SND_FILENAME=1,
+        PlaySound=lambda path, flags: calls.update(path=path, flags=flags),
+    )
+    monkeypatch.setitem(sys.modules, "winsound", fake_winsound)
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        "src.notification_dispatcher.os.startfile",
+        lambda path: pytest.fail("os.startfile opened a media player"),
+        raising=False,
+    )
+
+    provider = LocalSpeakerProvider(tts_service=FakeTTS(audio_file))
+
+    assert provider._play_audio_file(str(audio_file)) is True
+    assert calls == {"path": str(audio_file), "flags": 1}
+
+
+def test_windows_playback_failure_is_reported(monkeypatch, tmp_path):
+    """winsound errors are logged and reported as a failed notification."""
+    audio_file = tmp_path / "alert.wav"
+    audio_file.write_bytes(b"RIFF")
+
+    def boom(path, flags):
+        raise RuntimeError("no audio device")
+
+    monkeypatch.setitem(
+        sys.modules, "winsound",
+        types.SimpleNamespace(SND_FILENAME=1, PlaySound=boom))
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+
+    provider = LocalSpeakerProvider(tts_service=FakeTTS(audio_file))
+
+    assert provider._play_audio_file(str(audio_file)) is False

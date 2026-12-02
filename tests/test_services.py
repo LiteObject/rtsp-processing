@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from src import services
+from src.config import Config
 from src.event_schema import EventType
 
 
@@ -67,6 +68,37 @@ async def test_yolo_rejection_emits_detection_event(service, monkeypatch):
 
     assert await processing.process_frame_async(_frame()) is False
     assert _events_of(recorder, "detection", "no_person")
+    assert _events_of(recorder, "detection", "no_person")[-1]["reason"] == (
+        "no_person")
+
+
+@pytest.mark.anyio
+async def test_person_box_below_minimum_height_is_rejected(service, monkeypatch):
+    processing, recorder = service
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 10, 12, 12)])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is False
+
+    detection = _events_of(recorder, "detection", "no_person")[-1]
+    assert detection["reason"] == "too_small"
+
+
+@pytest.mark.anyio
+async def test_person_box_outside_roi_is_rejected(configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.0,0.7;1.0,0.7;1.0,1.0;0.0,1.0")
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 10, 30, 40)])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is False
+
+    detection = _events_of(recorder, "detection", "no_person")[-1]
+    assert detection["reason"] == "outside_roi"
 
 
 @pytest.mark.anyio

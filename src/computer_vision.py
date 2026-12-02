@@ -9,6 +9,10 @@ import threading
 
 from ultralytics import YOLO
 
+from .config import Config
+
+PERSON_CLASS_ID = 0  # COCO class index; also index 0 in person-only models
+
 # Singleton YOLOv8 model loader
 
 
@@ -57,32 +61,52 @@ class YOLOv8ModelSingleton:
         return self._model
 
 
-def person_boxes_yolov8_frame(frame, model_path='yolov8n.pt') -> list[tuple[int, int, int, int]]:
-    """
-    Return bounding boxes of people detected in the frame using YOLOv8.
+def _predict_person_boxes(source, model_path: str | None) -> list[tuple[int, int, int, int]]:
+    """Run person-only inference and return ``(x1, y1, x2, y2)`` boxes.
 
-    Args:
-        frame: cv2 image array.
-        model_path (str): Path to the YOLOv8 model weights file.
-
-    Returns:
-        list[tuple[int, int, int, int]]: Person boxes as (x1, y1, x2, y2).
+    ``classes`` filters inside NMS instead of after it, so the other 79 COCO
+    classes cost nothing, and ``verbose=False`` keeps Ultralytics' per-frame
+    console output out of the rotating log.
     """
-    model = YOLOv8ModelSingleton(model_path).model
-    results = model(frame)
+    model = YOLOv8ModelSingleton(model_path or Config.YOLO_MODEL_PATH).model
+    results = model.predict(
+        source,
+        classes=[PERSON_CLASS_ID],
+        conf=Config.YOLO_CONF,
+        iou=Config.YOLO_IOU,
+        imgsz=Config.YOLO_IMGSZ,
+        max_det=Config.YOLO_MAX_DET,
+        verbose=False,
+    )
     boxes: list[tuple[int, int, int, int]] = []
     for result in results:
+        names = getattr(result, "names", None) or model.names
         for box in result.boxes:
             class_id = int(box.cls[0])
-            class_name = model.names[class_id]
-            if class_name != 'person':
+            # Custom weights may not share COCO's index, so confirm by name.
+            if names.get(class_id) != "person":
                 continue
             x1, y1, x2, y2 = (int(value) for value in box.xyxy[0])
             boxes.append((x1, y1, x2, y2))
     return boxes
 
 
-def person_detected_yolov8_frame(frame, model_path='yolov8n.pt') -> bool:
+def person_boxes_yolov8_frame(frame, model_path: str | None = None) -> list[tuple[int, int, int, int]]:
+    """
+    Return bounding boxes of people detected in the frame using YOLOv8.
+
+    Args:
+        frame: cv2 image array.
+        model_path (str): Path to the YOLOv8 model weights file. Defaults to
+            ``Config.YOLO_MODEL_PATH``.
+
+    Returns:
+        list[tuple[int, int, int, int]]: Person boxes as (x1, y1, x2, y2).
+    """
+    return _predict_person_boxes(frame, model_path)
+
+
+def person_detected_yolov8_frame(frame, model_path: str | None = None) -> bool:
     """
     Detects whether a person is present in the given cv2 frame using YOLOv8.
 
@@ -96,7 +120,7 @@ def person_detected_yolov8_frame(frame, model_path='yolov8n.pt') -> bool:
     return bool(person_boxes_yolov8_frame(frame, model_path))
 
 
-def person_detected_yolov8(image_path, model_path='yolov8n.pt') -> bool:
+def person_detected_yolov8(image_path, model_path: str | None = None) -> bool:
     """
     Detects whether a person is present in the given image using YOLOv8.
 
@@ -107,12 +131,4 @@ def person_detected_yolov8(image_path, model_path='yolov8n.pt') -> bool:
     Returns:
         bool: True if a person is detected in the image, False otherwise.
     """
-    model = YOLOv8ModelSingleton(model_path).model
-    results = model(image_path)
-    for _result in results:
-        for box in _result.boxes:
-            class_id = int(box.cls[0])
-            class_name = model.names[class_id]
-            if class_name == 'person':
-                return True
-    return False
+    return bool(_predict_person_boxes(image_path, model_path))

@@ -106,6 +106,24 @@ def test_directory_that_is_a_file_is_reported(configured, monkeypatch, tmp_path)
                for e in Config.validation_errors())
 
 
+def test_malformed_roi_is_reported(configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.1,0.1;0.9,0.9")
+    assert any("YOLO_ROI needs at least three points" in e
+               for e in Config.validation_errors())
+
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.1,2;0.9,0.4;0.9,1.0")
+    assert any("must be within 0..1" in e
+               for e in Config.validation_errors())
+
+
+def test_persistence_window_must_cover_min_hits(configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_MIN_HITS", 4)
+    monkeypatch.setattr(Config, "YOLO_HIT_WINDOW", 3)
+
+    assert any("YOLO_HIT_WINDOW must be >= YOLO_MIN_HITS" in e
+               for e in Config.validation_errors())
+
+
 def test_mask_url_hides_the_password():
     from src.app import mask_url
 

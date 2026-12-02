@@ -24,6 +24,15 @@ from .event_schema import (
 from .image_analysis import AnalysisStatus, analyze_image_async
 from .image_capture import cleanup_old_images, save_frame, save_thumbnail
 from .notification_dispatcher import NotificationDispatcher, NotificationTarget
+from .person_gate import PersonGate, parse_roi
+
+
+def _frame_shape(frame) -> tuple[int, int] | None:
+    """Return ``(height, width)`` for an array-like frame, or None."""
+    shape = getattr(frame, "shape", None)
+    if shape is None or len(shape) < 2:
+        return None
+    return int(shape[0]), int(shape[1])
 
 
 def _remove_image(image_path: str) -> None:
@@ -140,6 +149,12 @@ class AsyncRTSPProcessingService:
         self._emit = self._event_sink.emit
         self._detector = detector or person_boxes_yolov8_frame
         self._analyzer = analyzer or analyze_image_async
+        self._gate = PersonGate(
+            min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
+            roi=parse_roi(self.config.YOLO_ROI),
+            min_hits=self.config.YOLO_MIN_HITS,
+            window=self.config.YOLO_HIT_WINDOW,
+        )
         self._throttle = AnalysisThrottle(
             self.config.ANALYSIS_COOLDOWN_SECONDS,
             self.config.MAX_ANALYSES_PER_HOUR,
@@ -250,18 +265,24 @@ class AsyncRTSPProcessingService:
             detection = await asyncio.to_thread(
                 self._detector, frame, self.config.YOLO_MODEL_PATH)
             if isinstance(detection, bool):
-                boxes = [(0, 0, 1, 1)] if detection else []
+                # A boolean detector reports no geometry, so skip ROI/size tests.
+                raw_boxes = [(0, 0, 1, 1)] if detection else []
+                decision = self._gate.observe(raw_boxes, None)
             else:
-                boxes = list(detection or [])
+                decision = self._gate.observe(
+                    detection or [], _frame_shape(frame))
 
-            if not boxes:
-                log.info("No person detected (YOLOv8)")
+            if not decision.passed:
+                log.info("No person detected (YOLOv8: %s)", decision.reason)
                 self._emit(
                     EventType.DETECTION,
-                    DetectionEvent(status="no_person", method="YOLO").to_payload(),
+                    DetectionEvent(status="no_person", method="YOLO",
+                                   reason=decision.reason).to_payload(),
                     frame_id,
                 )
                 return False
+
+            boxes = list(decision.boxes)
 
             allowed, reason, remaining = self._throttle.check(boxes)
             if not allowed:
