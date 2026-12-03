@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
     run_id TEXT,
+    camera TEXT,
     type TEXT NOT NULL,
     status TEXT,
     frame_id TEXT,
@@ -54,6 +55,9 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
         "data": payload,
         "frame_id": row["frame_id"],
         "run_id": row["run_id"],
+        # Legacy rows predate the column; read-only clients may open a database
+        # the worker has not migrated yet.
+        "camera": row["camera"] if "camera" in row.keys() else None,
     }
 
 
@@ -67,6 +71,7 @@ class EventStore:
         self.max_rows = max(100, int(max_rows))
         self.read_only = read_only
         self._connection: Optional[sqlite3.Connection] = None
+        self._camera_column: Optional[bool] = None
         # Reentrant: append() prunes while holding the lock.
         self._lock = threading.RLock()
         self._appends_since_prune = 0
@@ -81,10 +86,34 @@ class EventStore:
         os.makedirs(directory, exist_ok=True)
         connection = self._connect()
         connection.executescript(SCHEMA)
+        self._migrate_camera_column(connection)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.commit()
         self.prune()
         return self
+
+    def _migrate_camera_column(self, connection: sqlite3.Connection) -> None:
+        """Add the camera column to stores created before multi-camera support."""
+        columns = {row["name"] for row in connection.execute(
+            "PRAGMA table_info(events)").fetchall()}
+        if "camera" not in columns:
+            LOGGER.info("Migrating event store: adding camera column")
+            connection.execute("ALTER TABLE events ADD COLUMN camera TEXT")
+        self._camera_column = True
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_camera_ts"
+            " ON events(camera, ts)")
+
+    def _has_camera_column(self) -> bool:
+        """True when the store supports the camera column (legacy DBs may not)."""
+        if self._camera_column is None:
+            try:
+                columns = {row["name"] for row in self._connect().execute(
+                    "PRAGMA table_info(events)").fetchall()}
+            except sqlite3.Error:
+                columns = set()
+            self._camera_column = "camera" in columns
+        return self._camera_column
 
     def _connect(self) -> sqlite3.Connection:
         if self._connection is not None:
@@ -142,10 +171,11 @@ class EventStore:
         with self._lock:
             connection = self._connect()
             cursor = connection.execute(
-                "INSERT INTO events (ts, run_id, type, status, frame_id, payload)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (ts, event.get("run_id") or run_id, event.get("type"), status,
-                 event.get("frame_id"), json.dumps(payload, default=str)),
+                "INSERT INTO events (ts, run_id, camera, type, status, frame_id, payload)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ts, event.get("run_id") or run_id, event.get("camera"),
+                 event.get("type"), status, event.get("frame_id"),
+                 json.dumps(payload, default=str)),
             )
             connection.commit()
             self._appends_since_prune += 1
@@ -236,7 +266,8 @@ class EventStore:
                event_type: Optional[str] = None,
                status: Optional[str] = None,
                search: Optional[str] = None,
-               offset: int = 0) -> list[dict[str, Any]]:
+               offset: int = 0,
+               camera: Optional[str] = None) -> list[dict[str, Any]]:
         """Return recent events newest-first, optionally filtered."""
         query = "SELECT * FROM events WHERE id > ?"
         params: list[Any] = [int(after_id)]
@@ -246,6 +277,9 @@ class EventStore:
         if status:
             query += " AND status = ?"
             params.append(status)
+        if camera and self._has_camera_column():
+            query += " AND camera = ?"
+            params.append(camera)
         if search:
             query += " AND payload LIKE ?"
             params.append(f"%{search}%")
@@ -253,6 +287,16 @@ class EventStore:
         params.extend([int(limit), int(offset)])
         rows = self._connect().execute(query, params).fetchall()
         return [_row_to_event(row) for row in rows]
+
+    def cameras(self) -> list[str]:
+        """Return the distinct camera names recorded in the store."""
+        if not self._has_camera_column():
+            return []
+        rows = self._connect().execute(
+            "SELECT DISTINCT camera FROM events"
+            " WHERE camera IS NOT NULL AND camera != '' ORDER BY camera"
+        ).fetchall()
+        return [row["camera"] for row in rows]
 
     def hourly_activity(self, hours: int = 24) -> list[dict[str, Any]]:
         """Count events per hour for the timeline chart."""
@@ -264,6 +308,40 @@ class EventStore:
         ).fetchall()
         return [{"bucket": row["bucket"], "total": int(row["total"])}
                 for row in rows]
+
+    def hourly_activity_by_camera(self, hours: int = 24) -> list[dict[str, Any]]:
+        """Count events per hour and camera for the timeline chart."""
+        if not self._has_camera_column():
+            return [{"bucket": row["bucket"], "camera": "",
+                     "total": row["total"]} for row in self.hourly_activity(hours)]
+        since = (datetime.now() - timedelta(hours=hours)).isoformat()
+        rows = self._connect().execute(
+            "SELECT substr(ts, 1, 13) AS bucket,"
+            " COALESCE(camera, '') AS camera, COUNT(*) AS total"
+            " FROM events WHERE ts >= ? GROUP BY bucket, camera ORDER BY bucket",
+            (since,),
+        ).fetchall()
+        return [{"bucket": row["bucket"], "camera": row["camera"],
+                 "total": int(row["total"])} for row in rows]
+
+    def camera_type_totals(
+        self, since: Optional[datetime] = None
+    ) -> dict[str, dict[str, int]]:
+        """Return per-camera event counts keyed by type; legacy rows are 'unknown'."""
+        if not self._has_camera_column():
+            return {"unknown": self.type_totals(since)}
+        query = ("SELECT COALESCE(NULLIF(camera, ''), 'unknown') AS camera,"
+                 " type, COUNT(*) AS total FROM events")
+        params: list[Any] = []
+        if since:
+            query += " WHERE ts >= ?"
+            params.append(since.isoformat())
+        query += " GROUP BY camera, type"
+        rows = self._connect().execute(query, params).fetchall()
+        totals: dict[str, dict[str, int]] = {}
+        for row in rows:
+            totals.setdefault(row["camera"], {})[row["type"]] = int(row["total"])
+        return totals
 
     def type_totals(self, since: Optional[datetime] = None) -> dict[str, int]:
         """Return total counts per event type."""
@@ -305,21 +383,25 @@ class EventStore:
         ).fetchall()
         return [_row_to_event(row) for row in rows]
 
-    def events_for_image(self, image_path: str) -> list[dict[str, Any]]:
+    def events_for_image(self, image_path: str,
+                         camera: Optional[str] = None) -> list[dict[str, Any]]:
         """Return every event tied to one capture, oldest first.
 
         The saved image and the renamed ``_Detected`` copy share a prefix, so a
         name match finds both. Frame correlation then pulls in events that omit
         the path (analysis failures, detection decisions) so the detail view
-        has the full story even for old rows.
+        has the full story even for old rows. Pass ``camera`` to keep identical
+        filenames in different camera folders from cross-linking.
         """
         stem = os.path.basename(image_path).replace("_Detected", "")
         escaped = (stem.replace("\\", "\\\\").replace("%", "\\%")
                    .replace("_", "\\_"))
-        rows = self._connect().execute(
-            "SELECT * FROM events WHERE payload LIKE ? ESCAPE '\\' ORDER BY id",
-            (f"%{escaped}%",),
-        ).fetchall()
+        query = "SELECT * FROM events WHERE payload LIKE ? ESCAPE '\\'"
+        params: list[Any] = [f"%{escaped}%"]
+        if camera and self._has_camera_column():
+            query += " AND camera = ?"
+            params.append(camera)
+        rows = self._connect().execute(query, tuple(params)).fetchall()
         frame_ids = {row["frame_id"] for row in rows if row["frame_id"]}
         if frame_ids:
             placeholders = ", ".join("?" for _ in frame_ids)
@@ -330,13 +412,17 @@ class EventStore:
         events = {row["id"]: _row_to_event(row) for row in rows}
         return [events[key] for key in sorted(events)]
 
-    def latest_notification(self, image_path: str) -> Optional[dict[str, Any]]:
+    def latest_notification(self, image_path: str,
+                            camera: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Return the newest notification event that references an image path."""
-        rows = self._connect().execute(
-            "SELECT * FROM events WHERE type = 'notification' AND payload LIKE ? "
-            "ORDER BY id DESC LIMIT 1",
-            (f'%{os.path.basename(image_path)}%',),
-        ).fetchall()
+        query = ("SELECT * FROM events WHERE type = 'notification'"
+                 " AND payload LIKE ?")
+        params: list[Any] = [f'%{os.path.basename(image_path)}%']
+        if camera and self._has_camera_column():
+            query += " AND camera = ?"
+            params.append(camera)
+        query += " ORDER BY id DESC LIMIT 1"
+        rows = self._connect().execute(query, tuple(params)).fetchall()
         return _row_to_event(rows[0]) if rows else None
 
     def last_error(self) -> Optional[dict[str, Any]]:

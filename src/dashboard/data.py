@@ -60,6 +60,8 @@ def format_datetime_friendly(value: Any, include_seconds: bool = True) -> str:
 
 def mask_value(name: str, value: Any) -> str:
     """Hide secrets and credentials in the settings view."""
+    if name == "CAMERAS":
+        return camera_summary()
     if value is None or value == "":
         return "not set"
     if name == "RTSP_URL":
@@ -70,6 +72,19 @@ def mask_value(name: str, value: Any) -> str:
         text = str(value)
         return "***" if len(text) <= 8 else f"***{text[-4:]}"
     return str(value)
+
+
+def camera_summary() -> str:
+    """Return ``name: masked-url`` for every configured camera."""
+    try:
+        cameras = Config.camera_sources()
+    except ValueError as exc:
+        return f"invalid ({exc})"
+    if not cameras:
+        return "not set"
+    return ", ".join(
+        f"{camera.name}: {mask_value('RTSP_URL', camera.url)}"
+        for camera in cameras)
 
 
 def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
@@ -84,7 +99,7 @@ def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
 def config_rows() -> list[dict[str, str]]:
     """Return the effective, masked configuration for the settings page."""
     names = [
-        "RTSP_URL", "NOTIFICATION_TARGET", "GOOGLE_DEVICE_NAME",
+        "CAMERAS", "RTSP_URL", "NOTIFICATION_TARGET", "GOOGLE_DEVICE_NAME",
         "BROADCAST_VOLUME", "SPEECH_RATE", "CAST_AUDIO_SOURCE",
         "VISION_PROVIDER", "VISION_FALLBACK_PROVIDER", "DEEPSEEK_API_KEY",
         "OPENAI_API_KEY", "DASHBOARD_ACCESS_TOKEN",
@@ -145,19 +160,23 @@ def _json_fallback(limit: int) -> list[dict[str, Any]]:
 def load_events(store: Optional[EventStore], limit: int = 100,
                 after_id: int = 0, event_type: Optional[str] = None,
                 status: Optional[str] = None,
-                search: Optional[str] = None) -> list[dict[str, Any]]:
+                search: Optional[str] = None,
+                camera: Optional[str] = None) -> list[dict[str, Any]]:
     """Load events from the store, falling back to the JSON snapshot."""
     if store is None:
         events = _json_fallback(limit)
         if event_type:
             events = [e for e in events if e.get("type") == event_type]
+        if camera:
+            events = [e for e in events if e.get("camera") == camera]
         if search:
             needle = search.casefold()
             events = [e for e in events
                       if needle in json.dumps(e.get("data", {}), default=str).casefold()]
         return events
     return store.recent(limit=limit, after_id=after_id,
-                        event_type=event_type, status=status, search=search)
+                        event_type=event_type, status=status, search=search,
+                        camera=camera)
 
 
 def _event_fields(event: dict[str, Any]) -> dict[str, str]:
@@ -169,6 +188,7 @@ def _event_fields(event: dict[str, Any]) -> dict[str, str]:
     return {
         "time": format_datetime_friendly(event.get("timestamp")),
         "type": str(event.get("type", "")).replace("_", " ").title(),
+        "camera": str(event.get("camera") or ""),
         "status": str(status),
         "detail": redact_secrets(str(detail))[:160],
         "frame": str(event.get("frame_id") or ""),
@@ -190,6 +210,7 @@ def _event_row(event: dict[str, Any],
                        if fields["status"] else "")
     row.update({
         "Status": status_label(fields["status"]) if fields["status"] else "",
+        "Camera": fields["camera"] or "—",
         "Detail": fields["detail"],
         "Frame": fields["frame"],
     })
@@ -211,6 +232,36 @@ def event_feed_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
     return [_event_fields(event) for event in events]
 
 
+def camera_from_path(image_path: str) -> Optional[str]:
+    """Return the camera folder for a capture, or None for legacy flat files."""
+    root = Path(Config.IMAGES_DIR).resolve()
+    path = Path(image_path).resolve()
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return None
+    return relative.parts[0] if len(relative.parts) > 1 else None
+
+
+def capture_dirs() -> list[str]:
+    """Return the root image folder plus one sub-folder per camera."""
+    root = Path(Config.IMAGES_DIR)
+    if not root.is_dir():
+        return []
+    directories = [str(root)]
+    directories.extend(str(path) for path in root.iterdir()
+                       if path.is_dir() and path.name != ".thumbs")
+    return directories
+
+
+def _capture_paths(directory: Path) -> list[Path]:
+    """Return captures in the legacy flat layout and per-camera sub-folders."""
+    paths = list(directory.glob("capture_*.jpg"))
+    paths.extend(path for path in directory.glob("*/capture_*.jpg")
+                 if path.parent.name != ".thumbs")
+    return paths
+
+
 def image_entries(limit: int = 60,
                   detected_only: bool = False) -> list[dict[str, Any]]:
     """List the newest captures with a thumbnail path when one exists.
@@ -221,17 +272,18 @@ def image_entries(limit: int = 60,
     directory = Path(Config.IMAGES_DIR)
     if not directory.is_dir():
         return []
-    paths = directory.glob("capture_*.jpg")
+    paths = _capture_paths(directory)
     if detected_only:
-        paths = (path for path in paths if "_Detected" in path.name)
+        paths = [path for path in paths if "_Detected" in path.name]
     entries = []
     for path in sorted(paths, key=lambda item: item.stat().st_mtime,
                        reverse=True)[:limit]:
-        thumb = directory / ".thumbs" / path.name
+        thumb = path.parent / ".thumbs" / path.name
         entries.append({
             "path": str(path),
             "thumbnail": str(thumb) if thumb.exists() else str(path),
             "name": path.name,
+            "camera": path.parent.name if path.parent != directory else None,
             "modified": datetime.fromtimestamp(path.stat().st_mtime),
             "size_kb": round(path.stat().st_size / 1024, 1),
             "detected": "_Detected" in path.name,
@@ -272,7 +324,8 @@ def capture_details(store: Optional[EventStore],
     }
     if store is None:
         return details
-    for event in store.events_for_image(image_path):
+    for event in store.events_for_image(image_path,
+                                        camera=camera_from_path(image_path)):
         payload = event.get("data") or {}
         if event.get("frame_id") and not details["frame"]:
             details["frame"] = event["frame_id"]

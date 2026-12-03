@@ -21,7 +21,8 @@ from .config import Config
 from .event_broadcaster import broadcaster
 from .event_store import EventStore
 from .health_checks import run_health_checks
-from .services import AsyncRTSPProcessingService
+from .notification_dispatcher import NotificationDispatcher
+from .services import AsyncRTSPProcessingService, TokenBudget
 from .stream_reader import RTSPStreamReader
 
 LOGGER = logging.getLogger(__name__)
@@ -44,8 +45,15 @@ def print_config_summary():
     print("="*60)
 
     # Display configuration values with nice formatting
-    print(
-        f"  RTSP URL           : {mask_url(Config.RTSP_URL) if Config.RTSP_URL else 'Not Set'}")
+    try:
+        cameras = Config.camera_sources()
+    except ValueError as exc:
+        cameras = []
+        print(f"  Cameras            : invalid CAMERAS ({exc})")
+    for camera in cameras:
+        print(f"  Camera {camera.name:<11}: {mask_url(camera.url)}")
+    if not cameras:
+        print("  RTSP URL           : Not Set")
     print(f"  Google Device IP   : {Config.GOOGLE_DEVICE_IP or 'Not Set'}")
     print(f"  LLM Provider       : {Config.DEFAULT_LLM_PROVIDER}")
     print(f"  LLM Model          : {Config.DEFAULT_LLM_MODEL or 'provider default'}")
@@ -161,9 +169,9 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
                        run_checks: bool = True) -> int:
     """Run the capture/analysis pipeline until shutdown is requested.
 
-    One loop serves every CLI mode. Frames come from a persistent
-    :class:`RTSPStreamReader`, YOLO runs off the event loop, and the schedule is
-    driven by a monotonic deadline.
+    One loop serves every CLI mode. Each camera gets its own persistent
+    :class:`RTSPStreamReader` and processing service; YOLO runs off the event
+    loop, and each camera's schedule is driven by its own monotonic deadline.
 
     Returns:
         int: Process exit code (0 on clean shutdown, 1 on invalid configuration).
@@ -176,14 +184,12 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
             LOGGER.warning("Some health checks failed, but continuing...")
 
     try:
-        service = AsyncRTSPProcessingService()
+        cameras = Config.camera_sources()
     except ValueError as exc:
         LOGGER.error("Configuration invalid: %s", exc)
         return 1
-
-    rtsp_url = service.config.RTSP_URL
-    if not rtsp_url:
-        LOGGER.error("RTSP_URL is required")
+    if not cameras:
+        LOGGER.error("No cameras configured; set CAMERAS or RTSP_URL")
         return 1
 
     store = None
@@ -200,61 +206,107 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
             "Event store unavailable (%s); continuing with events.json only", exc)
         store = None
 
-    reader = RTSPStreamReader(
-        rtsp_url,
-        open_timeout=service.config.RTSP_TIMEOUT,
-    ).start()
-    interval = service.config.CAPTURE_INTERVAL
-    max_tasks = service.config.MAX_CONCURRENT_TASKS
+    # One dispatcher and one token budget are shared by every camera: the
+    # duplicate filter stays global and spend is capped process-wide.
+    dispatcher = NotificationDispatcher(
+        google_device_ip=Config.GOOGLE_DEVICE_IP or "",
+        google_device_name=Config.GOOGLE_DEVICE_NAME,
+    )
+    budget = TokenBudget(lambda: Config.DAILY_TOKEN_BUDGET)
+
+    services: dict[str, AsyncRTSPProcessingService] = {}
+    readers: dict[str, RTSPStreamReader] = {}
+    try:
+        for camera in cameras:
+            services[camera.name] = AsyncRTSPProcessingService(
+                dispatcher=dispatcher,
+                camera=camera.name,
+                token_budget=budget,
+                close_dispatcher=False,
+            )
+    except ValueError as exc:
+        LOGGER.error("Configuration invalid: %s", exc)
+        dispatcher.cleanup()
+        if store is not None:
+            broadcaster.detach_store()
+            store.close()
+        return 1
+
+    for camera in cameras:
+        readers[camera.name] = RTSPStreamReader(
+            camera.url,
+            open_timeout=Config.RTSP_TIMEOUT,
+        ).start()
+
+    interval = Config.CAPTURE_INTERVAL
+    max_tasks = Config.MAX_CONCURRENT_TASKS
     active: set[asyncio.Task] = set()
+    states = {
+        camera.name: {"last_sequence": -1,
+                      "deadline": time.monotonic() + interval}
+        for camera in cameras
+    }
     skipped = 0
     last_skip_warning = 0.0
-    last_sequence = -1
 
-    LOGGER.info("Starting capture loop (interval=%ss, max_concurrent=%d)",
-                interval, max_tasks)
+    LOGGER.info(
+        "Starting capture loop for %d camera(s) (interval=%ss, max_concurrent=%d)",
+        len(cameras), interval, max_tasks)
 
-    next_deadline = time.monotonic() + interval
     try:
         while not stop.is_set():
-            frame, sequence = reader.latest()
-            if frame is None:
-                LOGGER.debug("No frame available yet")
-            elif sequence == last_sequence:
-                # Same frame as the previous tick: nothing new to analyse.
-                LOGGER.debug("No new frame since the last tick")
-            elif len(active) >= max_tasks:
-                skipped += 1
-                now = time.monotonic()
-                if now - last_skip_warning >= SKIP_WARNING_INTERVAL:
-                    LOGGER.warning(
-                        "Concurrent frame limit (%d) reached; skipped %d frame(s)",
-                        max_tasks, skipped)
-                    skipped = 0
-                    last_skip_warning = now
-            else:
-                if skipped:
-                    LOGGER.info("Resuming after skipping %d frame(s)", skipped)
-                    skipped = 0
-                last_sequence = sequence
-                task = asyncio.create_task(
-                    service.process_frame_async(frame))
-                task.add_done_callback(log_task_result)
-                active.add(task)
+            now = time.monotonic()
+            for name, state in states.items():
+                if state["deadline"] > now:
+                    continue
+                frame, sequence = readers[name].latest()
+                if frame is None:
+                    LOGGER.debug("[%s] No frame available yet", name)
+                elif sequence == state["last_sequence"]:
+                    # Same frame as the previous tick: nothing new to analyse.
+                    LOGGER.debug("[%s] No new frame since the last tick", name)
+                elif len(active) >= max_tasks:
+                    skipped += 1
+                    if now - last_skip_warning >= SKIP_WARNING_INTERVAL:
+                        LOGGER.warning(
+                            "Concurrent frame limit (%d) reached; skipped %d frame(s)",
+                            max_tasks, skipped)
+                        skipped = 0
+                        last_skip_warning = now
+                else:
+                    if skipped:
+                        LOGGER.info("Resuming after skipping %d frame(s)", skipped)
+                        skipped = 0
+                    state["last_sequence"] = sequence
+                    task = asyncio.create_task(
+                        services[name].process_frame_async(frame))
+                    task.add_done_callback(log_task_result)
+                    active.add(task)
+
+                delay, state["deadline"] = plan_next_tick(
+                    state["deadline"], interval, time.monotonic())
 
             active = {task for task in active if not task.done()}
 
-            delay, next_deadline = plan_next_tick(
-                next_deadline, interval, time.monotonic())
+            now = time.monotonic()
+            delay = max(0.0, min(state["deadline"]
+                                 for state in states.values()) - now)
             await wait_for_interval(stop, delay)
     finally:
         LOGGER.info("Shutting down capture loop...")
-        reader.stop()
+        for reader in readers.values():
+            reader.stop()
         for task in active:
             task.cancel()
         if active:
             await asyncio.gather(*active, return_exceptions=True)
-        await service.aclose()
+        for service in services.values():
+            await service.aclose()
+        closer = getattr(dispatcher, "aclose", None)
+        if closer is not None:
+            await closer()
+        else:  # pragma: no cover - NotificationDispatcher always has aclose
+            dispatcher.cleanup()
         if store is not None:
             broadcaster.detach_store()
             store.close()

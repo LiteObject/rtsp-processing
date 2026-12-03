@@ -4,7 +4,10 @@ config.py
 Centralized configuration management for the RTSP processing system.
 Loads and validates environment variables and provides a config object.
 """
+import json
 import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -59,12 +62,91 @@ def _env_flag(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+_STREAM_SCHEMES = ("rtsp://", "http://", "https://")
+_CAMERA_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+DEFAULT_SINGLE_CAMERA_NAME = "default"
+# Only applied when the template is still the built-in default.
+MULTI_CAMERA_MESSAGE_TEMPLATE = "Person detected at {camera}: {desc}"
+
+
+@dataclass(frozen=True)
+class CameraSource:
+    """One configured stream: a folder-safe name and its URL."""
+
+    name: str
+    url: str
+
+
+def parse_camera_sources(
+    raw: str | None, fallback_url: str | None = None
+) -> tuple[list[CameraSource], list[str]]:
+    """Parse the ``CAMERAS`` JSON, falling back to a single ``RTSP_URL``.
+
+    Returns ``(sources, errors)``; sources is empty whenever errors is non-empty.
+    """
+    if not raw:
+        if not fallback_url:
+            return [], []
+        if not fallback_url.startswith(_STREAM_SCHEMES):
+            return [], [
+                "RTSP_URL must start with rtsp://, http://, or https://"]
+        return [CameraSource(DEFAULT_SINGLE_CAMERA_NAME, fallback_url)], []
+
+    try:
+        entries = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return [], [f"CAMERAS must be valid JSON ({exc.msg})"]
+    if not isinstance(entries, list):
+        return [], ['CAMERAS must be a JSON list of {"name", "url"} objects']
+    if not entries:
+        return [], ["CAMERAS must contain at least one camera"]
+
+    sources: list[CameraSource] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        label = f"CAMERAS[{index}]"
+        if not isinstance(entry, dict):
+            errors.append(f'{label} must be an object with "name" and "url"')
+            continue
+        name = entry.get("name")
+        url = entry.get("url")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{label}.name is required")
+            continue
+        name = name.strip()
+        if not _CAMERA_NAME_PATTERN.match(name):
+            errors.append(
+                f"{label}.name {name!r} must use letters, digits, '.', '_' or '-'")
+            continue
+        if name.casefold() in seen:
+            errors.append(f"{label}.name {name!r} is duplicated")
+            continue
+        if not isinstance(url, str) or not url.strip():
+            errors.append(f"{label}.url is required")
+            continue
+        url = url.strip()
+        if not url.startswith(_STREAM_SCHEMES):
+            errors.append(
+                f"{label}.url must start with rtsp://, http://, or https://")
+            continue
+        seen.add(name.casefold())
+        sources.append(CameraSource(name, url))
+
+    if errors:
+        return [], errors
+    return sources, []
+
+
 class Config:
     """
     Configuration object for the RTSP processing system.
     Loads values from environment variables and provides defaults/validation.
     """
     # RTSP Settings
+    # CAMERAS is a JSON list of {"name", "url"} objects; RTSP_URL remains the
+    # single-camera fallback when CAMERAS is unset.
+    CAMERAS = _env_optional_str("CAMERAS")
     RTSP_URL = _env_optional_str("RTSP_URL")
     CAPTURE_INTERVAL = _env_int("CAPTURE_INTERVAL", 10)
 
@@ -134,8 +216,11 @@ class Config:
     MAX_IMAGE_BYTES = _env_int("MAX_IMAGE_BYTES", 500 * 1024 * 1024)
     JPEG_QUALITY = _env_int("JPEG_QUALITY", 90)
     CAPTURE_MAX_WIDTH = _env_int("CAPTURE_MAX_WIDTH", 1280)
-    BROADCAST_MESSAGE_TEMPLATE = _env_str(
-        "BROADCAST_MESSAGE_TEMPLATE", "Person detected: {desc}")
+    # True when the template is the built-in default, so multi-camera defaults
+    # can add the camera name without overriding an explicit setting.
+    _BROADCAST_TEMPLATE_ENV = _env_optional_str("BROADCAST_MESSAGE_TEMPLATE")
+    BROADCAST_MESSAGE_TEMPLATE = (
+        _BROADCAST_TEMPLATE_ENV or "Person detected: {desc}")
     YOLO_MODEL_PATH = _env_str("YOLO_MODEL_PATH", "yolov8n.pt")
 
     # Person gate. YOLO is the recall stage: the vision model confirms people
@@ -193,6 +278,28 @@ class Config:
             return cls.OLLAMA_MODEL
         return cls.OPENAI_MODEL
 
+    @classmethod
+    def camera_sources(cls) -> list[CameraSource]:
+        """Return the configured cameras, or raise on a malformed CAMERAS."""
+        sources, errors = parse_camera_sources(cls.CAMERAS, cls.RTSP_URL)
+        if errors:
+            raise ValueError("; ".join(errors))
+        return sources
+
+    @classmethod
+    def message_template(cls) -> str:
+        """Return the broadcast template, adding the camera name when useful."""
+        template = cls.BROADCAST_MESSAGE_TEMPLATE
+        if template != "Person detected: {desc}":
+            return template
+        try:
+            cameras = cls.camera_sources()
+        except ValueError:
+            return template
+        if len(cameras) > 1:
+            return MULTI_CAMERA_MESSAGE_TEMPLATE
+        return template
+
     @staticmethod
     def _is_writable(path: str) -> bool:
         """True when the directory exists (or can be created) and is writable."""
@@ -209,11 +316,11 @@ class Config:
         """Return every configuration problem as a list of messages."""
         errors: list[str] = list(_PARSE_ERRORS)
 
-        if not cls.RTSP_URL:
-            errors.append("RTSP_URL is required")
-        elif not cls.RTSP_URL.startswith(("rtsp://", "http://", "https://")):
-            errors.append(
-                "RTSP_URL must start with rtsp://, http://, or https://")
+        sources, camera_errors = parse_camera_sources(
+            cls.CAMERAS, cls.RTSP_URL)
+        errors.extend(camera_errors)
+        if not sources and not camera_errors:
+            errors.append("RTSP_URL is required when CAMERAS is not set")
 
         target = (cls.NOTIFICATION_TARGET or "").strip().lower()
         if target not in {"local_speaker", "google_hub", "both"}:

@@ -16,13 +16,91 @@ def test_valid_configuration_has_no_errors(configured):
 
 def test_missing_rtsp_url_is_reported(configured, monkeypatch):
     monkeypatch.setattr(Config, "RTSP_URL", None)
-    assert "RTSP_URL is required" in Config.validation_errors()
+    assert any("RTSP_URL is required" in e
+               for e in Config.validation_errors())
 
 
 def test_invalid_rtsp_scheme_is_reported(configured, monkeypatch):
     monkeypatch.setattr(Config, "RTSP_URL", "camera.local/stream")
     assert any("RTSP_URL must start with" in e
                for e in Config.validation_errors())
+
+
+def test_single_rtsp_url_becomes_the_default_camera(configured):
+    sources = Config.camera_sources()
+
+    assert [(source.name, source.url) for source in sources] == [
+        ("default", "rtsp://camera.local/stream")]
+
+
+def test_cameras_json_defines_named_sources(configured, monkeypatch):
+    monkeypatch.setattr(Config, "CAMERAS",
+                        '[{"name":"front","url":"rtsp://cam-front/stream"},'
+                        '{"name":"back","url":"rtsp://cam-back/stream"}]')
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
+    sources = Config.camera_sources()
+
+    assert [source.name for source in sources] == ["front", "back"]
+    assert [source.url for source in sources] == [
+        "rtsp://cam-front/stream", "rtsp://cam-back/stream"]
+    assert Config.validation_errors() == []
+
+
+def test_duplicate_camera_names_are_reported(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream"},'
+        '{"name":"Front","url":"rtsp://b/stream"}]')
+
+    assert any("is duplicated" in error
+               for error in Config.validation_errors())
+
+
+def test_malformed_cameras_json_is_reported(configured, monkeypatch):
+    monkeypatch.setattr(Config, "CAMERAS", "not-json")
+
+    assert any("CAMERAS must be valid JSON" in error
+               for error in Config.validation_errors())
+
+
+def test_camera_name_with_path_separator_is_reported(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS", '[{"name":"../front","url":"rtsp://a/stream"}]')
+
+    assert any("CAMERAS[0].name" in error
+               for error in Config.validation_errors())
+
+
+def test_camera_url_scheme_is_reported(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS", '[{"name":"front","url":"camera.local/stream"}]')
+
+    assert any("CAMERAS[0].url must start with" in error
+               for error in Config.validation_errors())
+
+
+def test_multi_camera_default_template_names_the_camera(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream"},'
+        '{"name":"back","url":"rtsp://b/stream"}]')
+    monkeypatch.setattr(Config, "BROADCAST_MESSAGE_TEMPLATE",
+                        "Person detected: {desc}")
+
+    assert Config.message_template() == (
+        "Person detected at {camera}: {desc}")
+
+
+def test_custom_message_template_is_never_overridden(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream"},'
+        '{"name":"back","url":"rtsp://b/stream"}]')
+    monkeypatch.setattr(Config, "BROADCAST_MESSAGE_TEMPLATE",
+                        "Heads up: {desc}")
+
+    assert Config.message_template() == "Heads up: {desc}"
 
 
 def test_google_hub_target_requires_device_ip(configured, monkeypatch):

@@ -2,6 +2,7 @@
 Health checks for external dependencies.
 """
 import asyncio
+import functools
 import logging
 import socket
 import cv2
@@ -78,14 +79,15 @@ async def check_llm_api() -> bool:
     return False
 
 
-def check_rtsp_stream() -> bool:
-    """Check if RTSP stream is accessible."""
-    if not Config.RTSP_URL:
+def check_rtsp_stream(url: str | None = None) -> bool:
+    """Check if an RTSP stream is accessible (defaults to ``RTSP_URL``)."""
+    url = url or Config.RTSP_URL
+    if not url:
         logging.warning("RTSP URL not configured")
         return False
 
     try:
-        capture = open_rtsp_capture(Config.RTSP_URL, Config.RTSP_TIMEOUT)
+        capture = open_rtsp_capture(url, Config.RTSP_TIMEOUT)
         try:
             return capture.isOpened()
         finally:
@@ -120,10 +122,22 @@ async def run_health_checks() -> Dict[str, bool]:
     """Run all health checks concurrently without blocking the event loop."""
     logging.info("Running health checks...")
 
+    try:
+        cameras = Config.camera_sources()
+    except ValueError:
+        cameras = []
+
     blocking_checks = {
-        "rtsp_stream": check_rtsp_stream,
         "chromecast_device": check_chromecast_device,
     }
+    if len(cameras) > 1:
+        for camera in cameras:
+            blocking_checks[f"rtsp_stream:{camera.name}"] = functools.partial(
+                check_rtsp_stream, camera.url)
+    else:
+        # Keep the historical key for a single camera.
+        blocking_checks["rtsp_stream"] = check_rtsp_stream
+
     tasks = {
         name: asyncio.to_thread(check) for name, check in blocking_checks.items()
     }

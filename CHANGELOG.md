@@ -10,6 +10,22 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ### Added
 
+- **Multiple RTSP cameras in one worker.** `CAMERAS` accepts a JSON list of
+  `{"name", "url"}` cameras; `RTSP_URL` remains the single-camera fallback
+  (camera `default`). Each camera gets its own reader, monotonic schedule,
+  `AnalysisThrottle`, and `IMAGES_DIR/<camera>/` capture folder. The daily token
+  budget, `MAX_CONCURRENT_TASKS`, and the notification dispatcher (including its
+  5 s dedupe) stay process-wide, so spend, CPU, and announcements remain bounded.
+  See [docs/adr/0002-multi-camera-support.md](docs/adr/0002-multi-camera-support.md).
+- **Camera-aware events and dashboard.** Every event carries a `camera` field;
+  the SQLite store gains a `camera` column (migrated in place with
+  `ALTER TABLE`) and index. Live events and Detections filter by camera, the
+  24 h chart groups by camera, Settings lists the masked camera URLs, and health
+  checks report `rtsp_stream:<name>` per camera.
+- **Camera-aware announcements.** `BROADCAST_MESSAGE_TEMPLATE` accepts
+  `{camera}`; with multiple cameras configured the built-in default automatically
+  becomes `Person detected at {camera}: {desc}`, while explicit templates are
+  never overridden.
 - **DeepSeek vision descriptions.** `VISION_PROVIDER=deepseek` sends the captured
   frame to `deepseek-flash` and returns `person_present`, `announcement`,
   `description`, and `confidence`. Provider registry with a model-level vision

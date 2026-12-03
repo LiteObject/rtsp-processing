@@ -122,6 +122,44 @@ class AnalysisThrottle:
             self._calls.popleft()
 
 
+class TokenBudget:
+    """Daily vision-token budget shared by every camera in the process."""
+
+    def __init__(self, limit):
+        self._limit_provider = limit if callable(limit) else (lambda: limit)
+        self.used_today = 0
+        self.day: Optional[date] = None
+
+    @property
+    def limit(self) -> int:
+        """Current daily limit; 0 disables the budget."""
+        try:
+            return max(0, int(self._limit_provider()))
+        except (TypeError, ValueError):
+            return 0
+
+    def _roll(self, today: date) -> None:
+        if self.day != today:
+            self.day = today
+            self.used_today = 0
+
+    def within(self, today: Optional[date] = None) -> bool:
+        """Return False once today's budget is exhausted (0 disables it)."""
+        if self.limit <= 0:
+            return True
+        self._roll(today or date.today())
+        return self.used_today < self.limit
+
+    def record(self, used: int, today: Optional[date] = None) -> int:
+        """Add one analysis' token usage to today's running total."""
+        used = int(used or 0)
+        if used <= 0:
+            return 0
+        self._roll(today or date.today())
+        self.used_today += used
+        return used
+
+
 class AsyncRTSPProcessingService:
     """Main service for RTSP processing workflow.
 
@@ -136,9 +174,17 @@ class AsyncRTSPProcessingService:
         event_sink=None,
         detector: Optional[Callable[..., Any]] = None,
         analyzer: Optional[Callable[..., Any]] = None,
+        camera: Optional[str] = None,
+        image_dir: Optional[str] = None,
+        token_budget: Optional[TokenBudget] = None,
+        close_dispatcher: bool = True,
     ):
         self.config = config or Config
         self.config.validate()
+        self.camera = camera
+        self.image_dir = image_dir or (
+            os.path.join(self.config.IMAGES_DIR, camera)
+            if camera else self.config.IMAGES_DIR)
         self.logger = logging.getLogger(__name__)
         self.notification_target = _target_from_name(
             self.config.NOTIFICATION_TARGET)
@@ -147,7 +193,7 @@ class AsyncRTSPProcessingService:
             google_device_name=self.config.GOOGLE_DEVICE_NAME
         )
         self._event_sink = event_sink or broadcaster
-        self._emit = self._event_sink.emit
+        self._close_dispatcher = close_dispatcher
         self._detector = detector or person_boxes_yolov8_frame
         self._analyzer = analyzer or analyze_image_async
         self._gate = PersonGate(
@@ -163,12 +209,36 @@ class AsyncRTSPProcessingService:
         # Announcements run as background tasks so a slow broadcast cannot
         # occupy a frame-processing slot.
         self._notification_tasks: set[asyncio.Task] = set()
-        self._tokens_used_today = 0
-        self._token_day: Optional[date] = None
+        self._budget = token_budget or TokenBudget(
+            lambda: self.config.DAILY_TOKEN_BUDGET)
+
+    def _emit(self, event_type: EventType, data: Dict[str, Any],
+              frame_id: str | None = None) -> None:
+        """Publish one event, tagging it with this service's camera."""
+        if self.camera:
+            self._event_sink.emit(event_type, data, frame_id, camera=self.camera)
+        else:
+            self._event_sink.emit(event_type, data, frame_id)
+
+    @property
+    def _tokens_used_today(self) -> int:
+        return self._budget.used_today
+
+    @_tokens_used_today.setter
+    def _tokens_used_today(self, value: int) -> None:
+        self._budget.used_today = int(value)
+
+    @property
+    def _token_day(self) -> Optional[date]:
+        return self._budget.day
+
+    @_token_day.setter
+    def _token_day(self, value: Optional[date]) -> None:
+        self._budget.day = value
 
     def cleanup(self):
         """Clean up service resources."""
-        if hasattr(self, 'dispatcher'):
+        if self._close_dispatcher and hasattr(self, 'dispatcher'):
             self.dispatcher.cleanup()
         cleanup_sink = getattr(self._event_sink, "cleanup", None)
         if cleanup_sink is not None:
@@ -187,9 +257,10 @@ class AsyncRTSPProcessingService:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        closer = getattr(self.dispatcher, "aclose", None)
-        if closer is not None:
-            await closer()
+        if self._close_dispatcher:
+            closer = getattr(self.dispatcher, "aclose", None)
+            if closer is not None:
+                await closer()
         self.cleanup()
 
     def _track_notification(self, coroutine) -> None:
@@ -209,30 +280,19 @@ class AsyncRTSPProcessingService:
 
     def _within_token_budget(self, today: Optional[date] = None) -> bool:
         """Return False once today's token budget is exhausted (DPS-09)."""
-        budget = int(self.config.DAILY_TOKEN_BUDGET)
-        if budget <= 0:
-            return True
-        today = today or date.today()
-        if self._token_day != today:
-            self._token_day = today
-            self._tokens_used_today = 0
-        return self._tokens_used_today < budget
+        return self._budget.within(today)
 
     def _record_tokens(self, result: Dict[str, Any],
                        today: Optional[date] = None) -> int:
         """Add one analysis' token usage to today's running total."""
-        today = today or date.today()
-        if self._token_day != today:
-            self._token_day = today
-            self._tokens_used_today = 0
         used = int(result.get("input_tokens") or 0) + int(
             result.get("output_tokens") or 0)
         if used > 0:
-            self._tokens_used_today += used
-            if self.config.DAILY_TOKEN_BUDGET > 0:
+            recorded = self._budget.record(used, today)
+            if recorded and self._budget.limit > 0:
                 self.logger.info(
                     "Token usage today: %d/%d",
-                    self._tokens_used_today, self.config.DAILY_TOKEN_BUDGET)
+                    self._budget.used_today, self._budget.limit)
         return used
 
     def _analysis_event(self, result: Dict[str, Any],
@@ -308,13 +368,13 @@ class AsyncRTSPProcessingService:
             self._throttle.record(boxes)
 
             # Save frame to disk only when a person is detected and analyzed
-            os.makedirs(self.config.IMAGES_DIR, exist_ok=True)
+            os.makedirs(self.image_dir, exist_ok=True)
             # Retention runs before the write so the new frame is never a victim.
-            cleanup_old_images(self.config.IMAGES_DIR, self.config.MAX_IMAGES,
+            cleanup_old_images(self.image_dir, self.config.MAX_IMAGES,
                                self.config.MAX_IMAGE_BYTES)
             image_name = f"capture_{time.time_ns()}.jpg"
             image_path = save_frame(
-                frame, self.config.IMAGES_DIR,
+                frame, self.image_dir,
                 jpeg_quality=self.config.JPEG_QUALITY,
                 max_width=self.config.CAPTURE_MAX_WIDTH,
                 name=image_name,
@@ -423,8 +483,9 @@ class AsyncRTSPProcessingService:
         """Send the notification and publish its outcome."""
         announcement = result.get("announcement") or result.get(
             "description", "Person detection unknown")
-        message = self.config.BROADCAST_MESSAGE_TEMPLATE.format(
-            desc=announcement, announcement=announcement)
+        message = self.config.message_template().format(
+            desc=announcement, announcement=announcement,
+            camera=self.camera or "camera")
 
         if not runtime_settings.notifications_enabled():
             self.logger.info(

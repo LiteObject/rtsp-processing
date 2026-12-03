@@ -7,7 +7,10 @@ Async system that captures images from RTSP video streams, analyzes them for hum
 
 ## Features
 - **Async/await pipeline** with concurrent frame processing on a monotonic cadence
-- **Persistent RTSP reader** — one background connection with bounded open and reconnect backoff
+- **Multiple RTSP cameras** — each camera gets its own reader, schedule, throttle,
+  and capture folder, while one dashboard, token budget, and announcement
+  dispatcher serve them all
+- **Persistent RTSP reader** — one background connection per camera with bounded open and reconnect backoff
 - **Two-stage detection** — YOLO for fast screening, then a vision LLM for confirmation and description
 - **Vision providers** — DeepSeek (default), OpenAI, and Ollama, selected with `VISION_PROVIDER`; model-level vision allowlist and an optional explicit fallback provider
 - **Spoken announcements** — a short `announcement` goes to TTS, the longer `description` stays on the event
@@ -92,7 +95,8 @@ The manual TTS smoke test lives in `scripts/tts_smoke.py` and is not collected b
 ### Environment Variables
 Copy `.env.example` to `.env` and configure:
 ```bash
-# Required
+# Cameras: JSON list, or the single-camera RTSP_URL fallback
+CAMERAS=[{"name":"front","url":"rtsp://user:pass@192.168.1.100/stream"},{"name":"back","url":"rtsp://user:pass@192.168.1.101/stream"}]
 RTSP_URL=rtsp://username:password@192.168.1.100/stream
 GOOGLE_DEVICE_IP=192.168.1.200   # only for google_hub/both targets
 
@@ -110,10 +114,10 @@ MAX_IMAGES=100          # captures older than this are pruned automatically
 MAX_IMAGE_BYTES=524288000
 JPEG_QUALITY=90
 MAX_CONCURRENT_TASKS=5  # frame tasks allowed in flight at once
-CAPTURE_INTERVAL=10
-ANALYSIS_COOLDOWN_SECONDS=60
-MAX_ANALYSES_PER_HOUR=60
-DAILY_TOKEN_BUDGET=0    # 0 = unlimited
+CAPTURE_INTERVAL=10     # per camera
+ANALYSIS_COOLDOWN_SECONDS=60   # per camera
+MAX_ANALYSES_PER_HOUR=60       # per camera
+DAILY_TOKEN_BUDGET=0    # 0 = unlimited; shared by all cameras
 EVENT_STORE_PATH=events.db
 EVENTS_RETENTION_DAYS=30
 DASHBOARD_ACCESS_TOKEN= # set before exposing the dashboard beyond localhost
@@ -121,6 +125,38 @@ CAST_AUDIO_SOURCE=google_tts  # or local to keep speech on the LAN
 ```
 
 `.env.example` documents every setting with its default.
+
+### Multiple Cameras
+Set `CAMERAS` to a JSON list of `{"name", "url"}` objects. Names use letters,
+digits, `.`, `_` or `-`, must be unique, and become the event `camera` field,
+the capture sub-folder (`IMAGES_DIR/<name>/`), and the `{camera}` token in
+`BROADCAST_MESSAGE_TEMPLATE`. When `CAMERAS` is unset, `RTSP_URL` is used as a
+single camera named `default`.
+
+```bash
+CAMERAS=[{"name":"front","url":"rtsp://user:pass@192.168.1.100/stream"},{"name":"back","url":"rtsp://user:pass@192.168.1.101/stream"}]
+```
+
+How the multi-camera process shares work:
+
+| Concern | Scope |
+| --- | --- |
+| Capture schedule (`CAPTURE_INTERVAL`) | Per camera (independent monotonic deadline) |
+| Cooldown and hourly cap | Per camera (`AnalysisThrottle` instance) |
+| Daily token budget | Global across cameras |
+| In-flight frame tasks (`MAX_CONCURRENT_TASKS`) | Global, protects CPU and provider rate limits |
+| Notification dedupe (5 s) | Global, so two cameras cannot double-announce |
+| Image retention (`MAX_IMAGES`, `MAX_IMAGE_BYTES`) | Per camera folder |
+| Event store | One shared `events.db` with a `camera` column |
+
+Events emitted before an upgrade have a blank camera and appear as `—`/`unknown`.
+The store adds the column automatically the first time the worker starts against
+an existing database. Processing throughput is bounded by CPU: one YOLO pass runs
+per camera per tick, so a handful of cameras per host is realistic.
+
+The dashboard filters by camera on Live events and Detections, groups the 24 h
+chart by camera, and shows the masked camera list on Settings. Health checks
+report one `rtsp_stream:<name>` result per camera when more than one is configured.
 
 ### Person Gate
 YOLOv8 screens frames before the vision model runs. It is the **recall** stage:
@@ -175,6 +211,10 @@ All events are written through `src/event_schema.py`, so producers and readers s
 - **Analysis events** (`analysis`) — vision results with provider, model, latency, fallback source, and token counts
 - **Notification events** (`notification`) — TTS and Google Hub results, plus the confirmed image path
 - **Skipped-analysis events** (`analysis_skipped`) — why the vision call did not run (`cooldown`, `hourly_cap`, `token_budget`)
+
+Every event also carries the camera name in its envelope (`camera`), so one
+store can be filtered per camera; events written before multi-camera support
+have no camera and appear as `unknown`.
 
 Read event payloads with `get_image_path(data)` rather than reading `path` directly; it also understands the `filepath` key written by older versions.
 
@@ -367,9 +407,10 @@ sequenceDiagram
 ```
 
 **Design notes:**
-- A persistent reader thread owns the RTSP connection and publishes the newest frame; the event loop never opens the stream.
-- Frame processing is scheduled as asyncio tasks (up to `MAX_CONCURRENT_TASKS`, default five); the schedule is driven by a monotonic deadline, so cadence does not drift by the capture duration.
+- A persistent reader thread per camera owns the RTSP connection and publishes the newest frame; the event loop never opens a stream.
+- Frame processing is scheduled as asyncio tasks (up to `MAX_CONCURRENT_TASKS`, default five, process-wide); each camera's schedule is driven by its own monotonic deadline, so cadence does not drift by the capture duration.
 - YOLO runs in a worker thread, health checks run concurrently, and announcements run as trackable background tasks so a long broadcast cannot occupy a frame slot.
+- One notification dispatcher and one daily token budget are shared by all cameras; throttles are per camera.
 - The dashboard reads the SQLite store in fragments; the worker also keeps `events.json` for compatibility.
 - The LLM call is bounded by `LLM_TIMEOUT` and retries with exponential backoff; a provider failure trips a circuit breaker and can fall back to `VISION_FALLBACK_PROVIDER`.
 - SIGINT/SIGTERM/SIGHUP (and SIGBREAK on Windows) request a graceful shutdown.
@@ -377,9 +418,9 @@ sequenceDiagram
 ## File Overview
 
 ### Core Modules
-- `src/app.py` — CLI entry point (`--ui`, `--with-ui`, `--discover`, `--health-check`) and the single capture loop
-- `src/stream_reader.py` — Persistent RTSP reader with bounded open and reconnect/backoff
-- `src/services.py` — AsyncRTSPProcessingService: pipeline orchestration, throttling, announcements
+- `src/app.py` — CLI entry point (`--ui`, `--with-ui`, `--discover`, `--health-check`) and the multi-camera capture loop
+- `src/stream_reader.py` — Persistent RTSP reader with bounded open and reconnect/backoff; one instance per camera
+- `src/services.py` — AsyncRTSPProcessingService: per-camera pipeline orchestration, throttling, announcements; shared token budget
 - `src/image_capture.py` — RTSP capture, JPEG quality/resize, thumbnails, retention
 - `src/image_analysis.py` — Vision prompt, JSON contract, fallback chain, circuit breaker
 - `src/computer_vision.py` — YOLOv8 person boxes

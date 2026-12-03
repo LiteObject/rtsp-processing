@@ -29,6 +29,7 @@ def reset_vision_breakers():
 def configured(monkeypatch, tmp_path):
     """Provide a valid configuration whose storage lives in tmp_path."""
     values = {
+        "CAMERAS": None,
         "RTSP_URL": "rtsp://camera.local/stream",
         "CAPTURE_INTERVAL": 1,
         "NOTIFICATION_TARGET": "local_speaker",

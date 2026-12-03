@@ -82,7 +82,7 @@ async def test_pipeline_runs_end_to_end(configured, tmp_path, monkeypatch):
 
     FakeReader.instances = []
     monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
-    monkeypatch.setattr(app, "AsyncRTSPProcessingService", lambda: service)
+    monkeypatch.setattr(app, "AsyncRTSPProcessingService", lambda **kwargs: service)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.2)
     monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 2)
 

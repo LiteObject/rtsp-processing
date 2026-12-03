@@ -147,7 +147,7 @@ async def test_run_pipeline_processes_frames_until_stopped(monkeypatch):
     processed = []
     FakeReader.instances = []
     monkeypatch.setattr(app, "AsyncRTSPProcessingService",
-                        lambda: FakeService(processed))
+                        lambda **kwargs: FakeService(processed))
     monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.05)
     monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 4)
@@ -174,7 +174,7 @@ async def test_run_pipeline_skips_unchanged_frames(monkeypatch):
             return np.zeros((2, 2, 3), dtype=np.uint8), 7
 
     monkeypatch.setattr(app, "AsyncRTSPProcessingService",
-                        lambda: FakeService(processed))
+                        lambda **kwargs: FakeService(processed))
     monkeypatch.setattr(app, "RTSPStreamReader", StaticReader)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.05)
 
@@ -190,7 +190,7 @@ async def test_run_pipeline_skips_unchanged_frames(monkeypatch):
 
 @pytest.mark.anyio
 async def test_run_pipeline_returns_error_code_for_invalid_configuration(monkeypatch):
-    def broken_service():
+    def broken_service(**kwargs):
         raise ValueError("RTSP_URL is required")
 
     monkeypatch.setattr(app, "AsyncRTSPProcessingService", broken_service)
@@ -211,7 +211,7 @@ async def test_run_pipeline_warns_when_frames_are_skipped(monkeypatch, caplog):
     processed = []
     FakeReader.instances = []
     monkeypatch.setattr(app, "AsyncRTSPProcessingService",
-                        lambda: SlowService(processed))
+                        lambda **kwargs: SlowService(processed))
     monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.02)
     monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 1)
@@ -226,3 +226,30 @@ async def test_run_pipeline_warns_when_frames_are_skipped(monkeypatch, caplog):
 
     assert any("skipped" in record.getMessage().lower()
                for record in caplog.records)
+
+@pytest.mark.anyio
+async def test_run_pipeline_reads_every_configured_camera(monkeypatch):
+    processed = []
+    FakeReader.instances = []
+    monkeypatch.setattr(app, "AsyncRTSPProcessingService",
+                        lambda **kwargs: FakeService(processed))
+    monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://front/stream"},'
+        '{"name":"back","url":"rtsp://back/stream"}]')
+    monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.05)
+    monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 4)
+
+    stop = threading.Event()
+    pipeline = asyncio.create_task(app.run_pipeline(stop, run_checks=False))
+    await asyncio.sleep(0.25)
+    stop.set()
+    exit_code = await asyncio.wait_for(pipeline, timeout=3)
+
+    assert exit_code == 0
+    assert {reader.rtsp_url for reader in FakeReader.instances} == {
+        "rtsp://front/stream", "rtsp://back/stream"}
+    assert all(reader.stopped for reader in FakeReader.instances)
+    frames = [item for item in processed if not isinstance(item, str)]
+    assert len(frames) >= 2, "each camera should contribute a frame"

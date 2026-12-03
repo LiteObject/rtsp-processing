@@ -248,3 +248,43 @@ def test_load_events_falls_back_to_events_json(monkeypatch, tmp_path):
     assert events
     assert events[0]["type"] == "image"
     assert isinstance(events[0]["timestamp"], datetime)
+
+def test_event_rows_include_the_camera_column():
+    event = _event(EventType.IMAGE.value, {"status": "saved"})
+    event["camera"] = "front"
+
+    rows = data.event_rows([event])
+
+    assert rows[0]["Camera"] == "front"
+
+
+def test_event_rows_show_a_dash_without_a_camera():
+    rows = data.event_rows([_event(EventType.IMAGE.value, {"status": "saved"})])
+
+    assert rows[0]["Camera"] == "—"
+
+
+def test_image_entries_read_per_camera_folders(configured):
+    from src.config import Config
+
+    camera_dir = Path(Config.IMAGES_DIR) / "front"
+    camera_dir.mkdir(parents=True)
+    (camera_dir / "capture_1.jpg").write_bytes(b"jpeg")
+
+    entries = data.image_entries()
+
+    assert entries
+    assert entries[0]["camera"] == "front"
+    assert entries[0]["path"].endswith(os.path.join("front", "capture_1.jpg"))
+
+
+def test_capture_dirs_lists_camera_folders(configured):
+    from src.config import Config
+
+    root = Path(Config.IMAGES_DIR)
+    (root / "front").mkdir(parents=True)
+    (root / "back").mkdir(parents=True)
+
+    directories = {Path(path).name for path in data.capture_dirs()}
+
+    assert {"front", "back"} <= directories

@@ -134,8 +134,8 @@ class EventBroadcaster:
         return True
 
     def emit(self, event_type: "EventType | str", data: Dict[str, Any],
-             frame_id: str | None = None):
-        """Emit an event with timestamp and optional frame correlation id."""
+             frame_id: str | None = None, camera: str | None = None):
+        """Emit an event with timestamp, optional frame id, and camera name."""
         if isinstance(event_type, EventType):
             event_type = event_type.value
         event = {
@@ -146,6 +146,8 @@ class EventBroadcaster:
         }
         if frame_id:
             event['frame_id'] = frame_id
+        if camera:
+            event['camera'] = camera
         with self._lock:
             self.events.append(event)
             if self._store is not None:

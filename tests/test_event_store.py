@@ -120,10 +120,11 @@ def test_broadcaster_writes_to_the_store(tmp_path):
         batch_interval=3600, store=store)
     try:
         broadcaster.emit(EventType.IMAGE, {"path": "a.jpg", "status": "saved"},
-                         frame_id="frame-1")
+                         frame_id="frame-1", camera="front")
         recent = store.recent(limit=5)
         assert recent[0]["type"] == "image"
         assert recent[0]["frame_id"] == "frame-1"
+        assert recent[0]["camera"] == "front"
         assert recent[0]["run_id"] == broadcaster.run_id
     finally:
         broadcaster.cleanup()
@@ -210,5 +211,57 @@ def test_append_prunes_without_deadlocking(tmp_path):
                           "type": "image",
                           "data": {"status": "saved", "path": f"f{index}.jpg"}})
         assert store.count() == 520
+    finally:
+        store.close()
+
+def test_legacy_store_gains_the_camera_column(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "events.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        "CREATE TABLE events ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,"
+        " run_id TEXT, type TEXT NOT NULL, status TEXT, frame_id TEXT,"
+        " payload TEXT NOT NULL);"
+        "CREATE INDEX idx_events_ts ON events(ts);"
+    )
+    connection.execute(
+        "INSERT INTO events (ts, run_id, type, status, frame_id, payload)"
+        " VALUES (?, 'legacy', 'image', 'saved', 'f1',"
+        " '{\"path\": \"a.jpg\"}')",
+        (datetime.now().isoformat(),),
+    )
+    connection.commit()
+    connection.close()
+
+    store = EventStore(str(path)).initialize()
+    try:
+        legacy = store.recent(limit=5)
+        assert legacy[0]["camera"] is None
+        assert store.cameras() == []
+
+        store.append(dict(_event(), camera="front"))
+
+        assert store.cameras() == ["front"]
+        assert len(store.recent(camera="front")) == 1
+        assert store.recent(camera="back") == []
+    finally:
+        store.close()
+
+
+def test_camera_totals_group_events_by_camera(tmp_path):
+    store = EventStore(str(tmp_path / "events.db")).initialize()
+    try:
+        store.append(dict(_event(), camera="front"))
+        store.append(dict(_event(), camera="front"))
+        store.append(dict(_event(EventType.NOTIFICATION.value), camera="back"))
+
+        totals = store.camera_type_totals()
+        assert totals["front"][EventType.IMAGE.value] == 2
+        assert totals["back"][EventType.NOTIFICATION.value] == 1
+
+        activity = store.hourly_activity_by_camera(24)
+        assert {row["camera"] for row in activity} == {"front", "back"}
     finally:
         store.close()

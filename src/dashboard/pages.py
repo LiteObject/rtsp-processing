@@ -78,6 +78,22 @@ def _store() -> tuple[Optional[EventStore], Optional[str]]:
     return store, error
 
 
+def _camera_options(store: Optional[EventStore]) -> list[str]:
+    """Return the camera filter choices: stored names, else configured ones."""
+    names: list[str] = []
+    if store is not None:
+        try:
+            names = store.cameras()
+        except sqlite3.Error:
+            names = []
+    if not names:
+        try:
+            names = [camera.name for camera in Config.camera_sources()]
+        except ValueError:
+            names = []
+    return ["all"] + names
+
+
 def _metrics(store: Optional[EventStore]) -> dict[str, Any]:
     if store is None:
         return {}
@@ -104,7 +120,15 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
     images = by_type.get("image", 0)
     notifications = metrics.get("notifications", 0)
     failures = metrics.get("notification_failures", 0)
-    rtsp = Config.RTSP_URL
+    try:
+        cameras = Config.camera_sources()
+    except ValueError:
+        cameras = []
+    if cameras:
+        camera_note = (data.camera_summary() if len(cameras) == 1
+                       else ", ".join(camera.name for camera in cameras))
+    else:
+        camera_note = "no cameras configured"
     target = Config.NOTIFICATION_TARGET
     muted = not runtime_settings.notifications_enabled()
     vision = (f"{Config.VISION_PROVIDER} · "
@@ -113,8 +137,8 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
         {
             "index": "01",
             "name": "Camera",
-            "state": "ok" if rtsp else "error",
-            "note": data.mask_value("RTSP_URL", rtsp) if rtsp else "RTSP_URL not set",
+            "state": "ok" if cameras else "error",
+            "note": camera_note,
         },
         {
             "index": "02",
@@ -144,31 +168,46 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
 def _activity_chart(activity: list[dict[str, Any]]) -> alt.Chart:
     """24 hour event bars in the Atlas palette, with empty hours filled in."""
     now = datetime.now().replace(minute=0, second=0, microsecond=0)
-    counts = {row["bucket"]: row["total"] for row in activity}
+    counts = {(row["bucket"], row.get("camera") or ""): row["total"]
+              for row in activity}
+    labels = sorted({row.get("camera") or "" for row in activity})
     rows = []
     for offset in range(23, -1, -1):
         hour = now - timedelta(hours=offset)
-        rows.append({
-            "hour": hour.isoformat(),
-            "events": counts.get(hour.strftime("%Y-%m-%dT%H"), 0),
-        })
+        bucket = hour.strftime("%Y-%m-%dT%H")
+        for label in labels:
+            rows.append({
+                "hour": hour.isoformat(),
+                "events": counts.get((bucket, label), 0),
+                "camera": label or "unknown",
+            })
+    encoding: dict[str, Any] = {
+        "x": alt.X("hour:T", title=None, axis=alt.Axis(
+            format="%H:%M", labelColor=ATLAS_MUTED, labelFontSize=11,
+            labelFont="Consolas, monospace", grid=False, tickSize=0,
+            domainColor=ATLAS_GOLD)),
+        "y": alt.Y("events:Q", title=None, axis=alt.Axis(
+            labelColor=ATLAS_MUTED, labelFontSize=11,
+            labelFont="Consolas, monospace", grid=True,
+            gridColor="rgba(24, 86, 121, 0.12)", domain=False, ticks=False)),
+        "tooltip": [
+            alt.Tooltip("hour:T", title="Hour", format="%b %d, %H:00"),
+            alt.Tooltip("camera:N", title="Camera"),
+            alt.Tooltip("events:Q", title="Events"),
+        ],
+    }
+    if len(labels) > 1:
+        encoding["color"] = alt.Color(
+            "camera:N", title=None,
+            scale=alt.Scale(range=[ATLAS_BLUE, ATLAS_GOLD, "#185679", "#84b8cb"]))
+    mark_options: dict[str, Any] = {
+        "cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2}
+    if len(labels) <= 1:
+        mark_options["color"] = ATLAS_BLUE
     return (
         alt.Chart(alt.Data(values=rows))
-        .mark_bar(color=ATLAS_BLUE, cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
-        .encode(
-            x=alt.X("hour:T", title=None, axis=alt.Axis(
-                format="%H:%M", labelColor=ATLAS_MUTED, labelFontSize=11,
-                labelFont="Consolas, monospace", grid=False, tickSize=0,
-                domainColor=ATLAS_GOLD)),
-            y=alt.Y("events:Q", title=None, axis=alt.Axis(
-                labelColor=ATLAS_MUTED, labelFontSize=11,
-                labelFont="Consolas, monospace", grid=True,
-                gridColor="rgba(24, 86, 121, 0.12)", domain=False, ticks=False)),
-            tooltip=[
-                alt.Tooltip("hour:T", title="Hour", format="%b %d, %H:00"),
-                alt.Tooltip("events:Q", title="Events"),
-            ],
-        )
+        .mark_bar(**mark_options)
+        .encode(**encoding)
         .properties(height=230)
         .configure_view(stroke=None)
         .configure(background="transparent")
@@ -247,10 +286,19 @@ def overview() -> None:
 
     section_header("Activity", "LAST 24 HOURS")
     if store is not None:
-        activity = store.hourly_activity(24)
+        activity = store.hourly_activity_by_camera(24)
         if activity:
             st.altair_chart(_activity_chart(activity),
                             use_container_width=True)
+            camera_totals = store.camera_type_totals(
+                datetime.now() - timedelta(hours=24))
+            if camera_totals and (len(camera_totals) > 1
+                                  or "unknown" not in camera_totals):
+                summary = " · ".join(
+                    f"{name}: {totals.get('image', 0)} captures, "
+                    f"{totals.get('notification', 0)} announcements"
+                    for name, totals in sorted(camera_totals.items()))
+                st.caption(f"Per camera (24 h): {summary}")
         else:
             st.info("No events recorded yet. Start the worker with "
                     "`python -m src.app --with-ui` or `python -m src.app`.")
@@ -272,8 +320,12 @@ def live_events() -> None:
         event_type = st.segmented_control(
             "Type", EVENT_TYPES, default="all",
             format_func=lambda value: value.replace("_", " ").title())
-        search_col, pause_col, _spacer = st.columns(
-            [3, 1, 1], vertical_alignment="bottom")
+        camera_col, search_col, pause_col, _spacer = st.columns(
+            [1.6, 3, 1, 1], vertical_alignment="bottom")
+        with camera_col:
+            camera_choice = st.selectbox(
+                "Camera", _camera_options(store),
+                format_func=lambda value: value.replace("_", " ").title())
         with search_col:
             search = st.text_input("Search payloads", "")
         with pause_col:
@@ -283,6 +335,7 @@ def live_events() -> None:
         st.session_state.event_page = 0
     page = st.session_state.event_page
     selected_type = None if event_type in (None, "all") else event_type
+    selected_camera = None if camera_choice in (None, "all") else camera_choice
 
     @st.fragment(run_every=None if paused else REFRESH_SECONDS)
     def feed() -> None:
@@ -290,11 +343,13 @@ def live_events() -> None:
         if store is not None:
             events = store.recent(
                 limit=DEFAULT_PAGE_SIZE, offset=start,
-                event_type=selected_type, search=search or None)
+                event_type=selected_type, search=search or None,
+                camera=selected_camera)
         else:
             events = data.load_events(
                 store, limit=DEFAULT_PAGE_SIZE,
-                event_type=selected_type, search=search or None)
+                event_type=selected_type, search=search or None,
+                camera=selected_camera)
         if not events:
             st.info("No events match the current filters.")
             return
@@ -311,6 +366,7 @@ def live_events() -> None:
                 "Type": st.column_config.TextColumn("Type", width="small"),
                 "Icon": st.column_config.ImageColumn("", width="small"),
                 "Status": st.column_config.TextColumn("Status", width="medium"),
+                "Camera": st.column_config.TextColumn("Camera", width="small"),
                 "Detail": st.column_config.TextColumn("Detail", width="large"),
                 "Frame": st.column_config.TextColumn("Frame", width="medium"),
             },
@@ -329,10 +385,10 @@ def live_events() -> None:
                    "and details.")
         buffer = io.StringIO()
         writer = csv.writer(buffer)
-        writer.writerow(["Time", "Type", "Status", "Detail", "Frame"])
+        writer.writerow(["Time", "Type", "Status", "Camera", "Detail", "Frame"])
         for row in rows:
             writer.writerow([row["Time"], row["Type"], row["Status"],
-                             row["Detail"], row["Frame"]])
+                             row["Camera"], row["Detail"], row["Frame"]])
         st.download_button(
             "Download page (CSV)", buffer.getvalue(),
             file_name=f"events-page-{page + 1}.csv", mime="text/csv")
@@ -368,6 +424,15 @@ def detections() -> None:
 
     only_detected = st.checkbox("Only confirmed detections", value=False)
     visible = [entry for entry in entries if entry["detected"] or not only_detected]
+    camera_names = sorted(
+        {entry["camera"] for entry in entries if entry["camera"]})
+    if camera_names:
+        camera_choice = st.selectbox(
+            "Camera", ["all"] + camera_names,
+            format_func=lambda value: value.replace("_", " ").title())
+        if camera_choice != "all":
+            visible = [entry for entry in visible
+                       if entry["camera"] == camera_choice]
 
     st.caption("Click a capture to open the full frame with its metadata "
                "and analysis details.")
@@ -375,7 +440,9 @@ def detections() -> None:
     columns = st.columns(3, gap="medium")
     for index, entry in enumerate(visible):
         with columns[index % 3]:
-            meta = (f"{data.format_datetime_friendly(entry['modified'])} • "
+            camera_prefix = (f"{entry['camera']} • " if entry["camera"] else "")
+            meta = (f"{camera_prefix}"
+                    f"{data.format_datetime_friendly(entry['modified'])} • "
                     f"{entry['size_kb']} KB"
                     + (" • ✅ confirmed" if entry["detected"] else ""))
             _capture_tile(entry, store, meta, caption=entry["name"])
@@ -451,6 +518,7 @@ def show_capture(entry: dict, store: Optional[EventStore]) -> None:
     with info_col:
         facts([
             ("Captured", data.format_datetime_friendly(entry["modified"])),
+            ("Camera", entry.get("camera") or "—"),
             ("Size", f"{entry['size_kb']} KB"),
             ("Confirmed", "✅ yes" if entry["detected"] else "not confirmed"),
             ("Frame", details.get("frame") or "not recorded"),
@@ -474,6 +542,7 @@ def show_event(event: dict, store: Optional[EventStore]) -> None:
         facts([
             ("Time", row["Time"]),
             ("Type", row["Type"]),
+            ("Camera", row["Camera"]),
             ("Status", row["Status"] or "—"),
             ("Frame", row["Frame"] or "—"),
         ])
@@ -661,7 +730,8 @@ def settings() -> None:
     if st.checkbox("I understand this permanently deletes old events and captures"):
         if st.button("Prune now"):
             removed_events = _prune_events()
-            removed_files = cleanup_old_images()
+            removed_files = sum(cleanup_old_images(directory)
+                                for directory in data.capture_dirs())
             st.success(
                 f"Removed {removed_events} events and {removed_files} captures.")
 

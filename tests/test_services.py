@@ -18,10 +18,12 @@ class RecordingBroadcaster:
 
     def __init__(self):
         self.events = []
+        self.cameras = []
 
-    def emit(self, event_type, data, frame_id=None):
+    def emit(self, event_type, data, frame_id=None, camera=None):
         self.events.append(
             (EventType(event_type).value, data, frame_id))
+        self.cameras.append(camera)
 
     def get_recent_events(self, limit=50):
         return []
@@ -298,6 +300,81 @@ def test_token_budget_resets_on_a_new_day(service):
 
     assert processing._within_token_budget() is True
     assert processing._tokens_used_today == 0
+
+
+@pytest.mark.anyio
+async def test_events_are_tagged_with_the_camera(configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="front")
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True,
+                "status": "person",
+                "announcement": "Someone is at the door.",
+                "description": "Someone is at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    assert recorder.cameras
+    assert set(recorder.cameras) == {"front"}
+    detected = _events_of(recorder, "image", "detected")[-1]
+    assert os.path.join("front", "") in detected["path"]
+    assert os.path.exists(detected["path"])
+
+
+@pytest.mark.anyio
+async def test_camera_name_is_used_in_the_default_message(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://front/stream"},'
+        '{"name":"back","url":"rtsp://back/stream"}]')
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder, camera="front")
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True,
+                "status": "person",
+                "announcement": "Someone is at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    assert dispatcher.messages[-1][0] == (
+        "Person detected at front: Someone is at the door.")
+
+
+@pytest.mark.anyio
+async def test_token_budget_is_shared_between_services(configured, monkeypatch):
+    budget = services.TokenBudget(lambda: 10)
+    recorder = RecordingBroadcaster()
+    first = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder,
+        token_budget=budget, close_dispatcher=False)
+    second = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=RecordingBroadcaster(),
+        token_budget=budget, close_dispatcher=False)
+    monkeypatch.setattr(first, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "description": "Someone", "input_tokens": 6,
+                "output_tokens": 4}
+
+    monkeypatch.setattr(first, "_analyzer", person)
+
+    assert await first.process_frame_async(_frame()) is True
+    assert second._tokens_used_today == 10
+    assert second._within_token_budget() is False
 
 
 @pytest.mark.anyio
