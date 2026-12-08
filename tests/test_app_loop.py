@@ -165,7 +165,7 @@ async def test_run_pipeline_processes_frames_until_stopped(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_run_pipeline_skips_unchanged_frames(monkeypatch):
+async def test_run_pipeline_skips_unchanged_frames(monkeypatch, configured):
     processed = []
     FakeReader.instances = []
 

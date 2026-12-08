@@ -1,5 +1,6 @@
 """Render every dashboard page with Streamlit's AppTest harness (UIM regression)."""
 
+import json
 from datetime import datetime
 
 import cv2
@@ -71,6 +72,53 @@ def test_dashboard_page_renders_without_exception(page, dashboard_env):
 
     assert not at.exception
     assert [title.value for title in at.title]
+
+
+def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
+    monkeypatch.setattr(Config, "CAMERAS", json.dumps([
+        {"name": "cam-front", "url": "rtsp://cameras/front"},
+        {"name": "cam-back", "url": "rtsp://cameras/back"},
+    ]))
+
+    class StubReader:
+        def stats(self):
+            return {"frames_read": 12, "reconnects": 0, "sequence": 3,
+                    "connected": True, "last_error": None}
+
+    class StubHub:
+        port = 8765
+
+        def __init__(self):
+            self.stopped = False
+
+        def ensure(self, cameras):
+            return {camera.name: StubReader() for camera in cameras}
+
+        def stream_url(self, origin, name):
+            return f"{origin}/stream/{name}?key=stub-key"
+
+        def stop(self):
+            self.stopped = True
+
+    from src.dashboard import live as live_preview
+
+    hub = StubHub()
+    monkeypatch.setattr(live_preview, "get_hub", lambda: hub)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    assert at.title[0].value == "Live"
+    markdown = " ".join(block.value for block in at.markdown)
+    assert "cam-front" in markdown
+    assert "cam-back" in markdown
+    assert "/stream/cam-front" in markdown
+    assert "/stream/cam-back" in markdown
+
+    at.toggle[0].set_value(False).run()
+
+    assert not at.exception
+    assert hub.stopped is True
 
 
 def test_settings_offers_live_notification_controls(dashboard_env):

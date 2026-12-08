@@ -10,6 +10,13 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ### Added
 
+- **Live camera previews.** A new dashboard **Live** page keeps its own
+  `RTSPStreamReader` per configured camera and relays the newest frames as
+  multipart MJPEG from a local, per-process-keyed endpoint; the page embeds the
+  streams as images and shows per-camera status (`src/dashboard/live.py`).
+  Readers start on demand, stop after two minutes without a viewer, and the
+  page switch releases the camera connections immediately. Camera names and
+  streams are never written to disk.
 - **Multiple RTSP cameras in one worker.** `CAMERAS` accepts a JSON list of
   `{"name", "url"}` cameras; `RTSP_URL` remains the single-camera fallback
   (camera `default`). Each camera gets its own reader, monotonic schedule,

@@ -288,3 +288,27 @@ def test_capture_dirs_lists_camera_folders(configured):
     directories = {Path(path).name for path in data.capture_dirs()}
 
     assert {"front", "back"} <= directories
+
+def test_config_rows_list_each_camera_on_its_own_row(configured, monkeypatch):
+    from src.config import Config
+
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://user:hunter2@a/stream"},'
+        '{"name":"back","url":"rtsp://user:hunter2@b/stream"}]')
+
+    camera_rows = [row for row in data.config_rows()
+                   if row["Setting"].startswith("CAMERAS")]
+
+    assert [row["Setting"] for row in camera_rows] == [
+        "CAMERAS · front", "CAMERAS · back"]
+    assert all("***@" in row["Value"] for row in camera_rows)
+    assert all("hunter2" not in row["Value"] for row in camera_rows)
+
+
+def test_config_rows_note_the_single_camera_fallback(configured):
+    camera_rows = [row for row in data.config_rows()
+                   if row["Setting"].startswith("CAMERAS")]
+
+    assert camera_rows == [
+        {"Setting": "CAMERAS", "Value": "not set · using RTSP_URL"}]

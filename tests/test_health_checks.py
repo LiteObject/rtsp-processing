@@ -5,10 +5,11 @@ import threading
 import pytest
 
 from src import health_checks
+from src.config import Config
 
 
 @pytest.mark.anyio
-async def test_blocking_probes_run_off_the_event_loop(monkeypatch):
+async def test_blocking_probes_run_off_the_event_loop(monkeypatch, configured):
     threads = {}
 
     def fake_rtsp():
@@ -40,7 +41,7 @@ async def test_blocking_probes_run_off_the_event_loop(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_probe_exceptions_become_false_results(monkeypatch):
+async def test_probe_exceptions_become_false_results(monkeypatch, configured):
     def explode():
         raise RuntimeError("socket closed")
 
@@ -56,3 +57,33 @@ async def test_probe_exceptions_become_false_results(monkeypatch):
     assert results["rtsp_stream"] is False
     assert results["chromecast_device"] is False
     assert results["llm_api"] is True
+
+
+@pytest.mark.anyio
+async def test_each_camera_gets_its_own_stream_probe(monkeypatch, configured):
+    probed = []
+
+    def fake_rtsp(url=None):
+        probed.append(url)
+        return True
+
+    def healthy_cast():
+        return True
+
+    async def healthy():
+        return True
+
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://front/stream"},'
+        '{"name":"back","url":"rtsp://back/stream"}]')
+    monkeypatch.setattr(health_checks, "check_rtsp_stream", fake_rtsp)
+    monkeypatch.setattr(health_checks, "check_chromecast_device", healthy_cast)
+    monkeypatch.setattr(health_checks, "check_llm_api", healthy)
+
+    results = await health_checks.run_health_checks()
+
+    assert results["rtsp_stream:front"] is True
+    assert results["rtsp_stream:back"] is True
+    assert "rtsp_stream" not in results
+    assert set(probed) == {"rtsp://front/stream", "rtsp://back/stream"}

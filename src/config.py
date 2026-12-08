@@ -65,6 +65,7 @@ def _env_flag(name: str, default: bool) -> bool:
 _STREAM_SCHEMES = ("rtsp://", "http://", "https://")
 _CAMERA_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 DEFAULT_SINGLE_CAMERA_NAME = "default"
+DEFAULT_MESSAGE_TEMPLATE = "Person detected: {desc}"
 # Only applied when the template is still the built-in default.
 MULTI_CAMERA_MESSAGE_TEMPLATE = "Person detected at {camera}: {desc}"
 
@@ -220,7 +221,7 @@ class Config:
     # can add the camera name without overriding an explicit setting.
     _BROADCAST_TEMPLATE_ENV = _env_optional_str("BROADCAST_MESSAGE_TEMPLATE")
     BROADCAST_MESSAGE_TEMPLATE = (
-        _BROADCAST_TEMPLATE_ENV or "Person detected: {desc}")
+        _BROADCAST_TEMPLATE_ENV or DEFAULT_MESSAGE_TEMPLATE)
     YOLO_MODEL_PATH = _env_str("YOLO_MODEL_PATH", "yolov8n.pt")
 
     # Person gate. YOLO is the recall stage: the vision model confirms people
@@ -290,7 +291,9 @@ class Config:
     def message_template(cls) -> str:
         """Return the broadcast template, adding the camera name when useful."""
         template = cls.BROADCAST_MESSAGE_TEMPLATE
-        if template != "Person detected: {desc}":
+        if cls._BROADCAST_TEMPLATE_ENV or template != DEFAULT_MESSAGE_TEMPLATE:
+            # Explicit templates are never rewritten, even when the configured
+            # text happens to match the built-in default.
             return template
         try:
             cameras = cls.camera_sources()

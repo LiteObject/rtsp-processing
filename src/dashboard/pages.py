@@ -10,6 +10,7 @@ detect → analyse → announce path.
 
 import asyncio
 import csv
+import html
 import io
 import json
 import os
@@ -24,6 +25,7 @@ import streamlit as st
 from src import health_checks, runtime_settings
 from src.config import Config
 from src.dashboard import data
+from src.dashboard import live as live_preview
 from src.dashboard.theme import (
     apply_theme,
     badge,
@@ -304,6 +306,79 @@ def overview() -> None:
                     "`python -m src.app --with-ui` or `python -m src.app`.")
     else:
         st.info("The event database is not available yet, so charts are empty.")
+
+
+def _preview_panel(name: str, reader: Any, src: str) -> None:
+    """Render one camera's status and MJPEG image inside a fragment."""
+    stats = reader.stats() if reader is not None else {}
+    connected = bool(stats.get("connected"))
+    st.markdown(
+        f'<p class="atlas-eyebrow">{html.escape(name)}</p>'
+        f'{badge("healthy" if connected else "unhealthy")}',
+        unsafe_allow_html=True,
+    )
+    if connected:
+        st.markdown(
+            f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
+            f'src="{html.escape(src, quote=True)}">',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.info("Waiting for the camera to deliver a frame…")
+    if stats.get("last_error"):
+        st.caption(f"Last error: {stats['last_error']}")
+    st.caption(f"{stats.get('frames_read', 0):,} frames received · "
+               f"{stats.get('reconnects', 0):,} reconnects")
+
+
+def live() -> None:
+    """Live MJPEG previews for every configured camera."""
+    apply_theme()
+    page_header(
+        "Live",
+        "CAMERAS / LIVE PREVIEW",
+        "The dashboard reads each camera directly and streams the newest "
+        "frame to this page; the capture worker keeps its own readers.",
+    )
+    try:
+        cameras = Config.camera_sources()
+    except ValueError as exc:
+        st.error(f"Camera configuration is invalid: {exc}")
+        return
+    if not cameras:
+        st.info("No cameras configured. Set CAMERAS in .env and restart "
+                "the dashboard.")
+        return
+
+    preview = live_preview.get_hub()
+    st.session_state.setdefault("live_preview_enabled", True)
+    enabled = st.toggle(
+        "Live preview",
+        key="live_preview_enabled",
+        help="Turning this off releases the dashboard's camera connections.",
+    )
+    if not enabled:
+        preview.stop()
+        st.info("Preview is off. Turn the switch on to reconnect the cameras.")
+        return
+
+    @st.fragment(run_every=REFRESH_SECONDS)
+    def _previews() -> None:
+        readers = preview.ensure(cameras)
+        origin = live_preview.origin_from_host(
+            live_preview.request_host(), preview.port)
+        columns = st.columns(min(2, len(cameras)), gap="medium")
+        for index, camera in enumerate(cameras):
+            with columns[index % len(columns)]:
+                _preview_panel(camera.name, readers.get(camera.name),
+                               preview.stream_url(origin, camera.name))
+
+    _previews()
+
+    st.caption(
+        "Previews run in the dashboard process and stop after two minutes "
+        "without a viewer. With the capture worker running, each camera "
+        "serves two connections: one for detection and one for this page.")
 
 
 def live_events() -> None:

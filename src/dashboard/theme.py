@@ -232,6 +232,16 @@ _CSS = """
   [class*="st-key-capture-tile-"] [data-testid="stImage"] { cursor: zoom-in; }
   [class*="st-key-capture-tile-"] [data-testid="stElementToolbar"] { display: none; }
 
+  /* Live page: MJPEG previews use the capture-card frame. */
+  .rtsp-preview {
+    display: block;
+    width: 100%;
+    min-height: 160px;
+    border: 1px solid var(--atlas-line);
+    border-radius: 5px;
+    background: #0d1b22;
+  }
+
   .atlas-table-wrap { overflow-x: auto; }
   .atlas-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; }
   .atlas-table th:nth-child(1), .atlas-table td:nth-child(1) { width: 10rem; }

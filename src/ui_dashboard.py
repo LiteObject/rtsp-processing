@@ -35,6 +35,7 @@ def main() -> None:
     navigation = st.navigation([
         st.Page(pages.overview, title="Overview", icon=":material/dashboard:",
                 default=True),
+        st.Page(pages.live, title="Live", icon=":material/live_tv:"),
         st.Page(pages.live_events, title="Live events",
                 icon=":material/list_alt:"),
         st.Page(pages.detections, title="Detections",

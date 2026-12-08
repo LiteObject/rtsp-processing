@@ -31,6 +31,7 @@ def configured(monkeypatch, tmp_path):
     values = {
         "CAMERAS": None,
         "RTSP_URL": "rtsp://camera.local/stream",
+        "_BROADCAST_TEMPLATE_ENV": None,
         "CAPTURE_INTERVAL": 1,
         "NOTIFICATION_TARGET": "local_speaker",
         "RUNTIME_SETTINGS_PATH": str(tmp_path / "runtime_settings.json"),

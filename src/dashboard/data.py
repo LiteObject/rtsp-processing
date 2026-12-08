@@ -96,10 +96,24 @@ def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
     )
 
 
+def camera_rows() -> list[dict[str, str]]:
+    """Return one row per configured camera so each appears on its own line."""
+    try:
+        cameras = Config.camera_sources()
+    except ValueError as exc:
+        return [{"Setting": "CAMERAS", "Value": f"invalid ({exc})"}]
+    if not Config.CAMERAS:
+        return [{"Setting": "CAMERAS",
+                 "Value": "not set · using RTSP_URL"}]
+    return [{"Setting": f"CAMERAS · {camera.name}",
+             "Value": mask_value("RTSP_URL", camera.url)}
+            for camera in cameras]
+
+
 def config_rows() -> list[dict[str, str]]:
     """Return the effective, masked configuration for the settings page."""
     names = [
-        "CAMERAS", "RTSP_URL", "NOTIFICATION_TARGET", "GOOGLE_DEVICE_NAME",
+        "RTSP_URL", "NOTIFICATION_TARGET", "GOOGLE_DEVICE_NAME",
         "BROADCAST_VOLUME", "SPEECH_RATE", "CAST_AUDIO_SOURCE",
         "VISION_PROVIDER", "VISION_FALLBACK_PROVIDER", "DEEPSEEK_API_KEY",
         "OPENAI_API_KEY", "DASHBOARD_ACCESS_TOKEN",
@@ -115,7 +129,7 @@ def config_rows() -> list[dict[str, str]]:
         "LLM_TIMEOUT", "CHROMECAST_TIMEOUT", "RTSP_TIMEOUT",
         "CAST_KEEP_CONNECTION", "CAST_CONNECTION_TTL", "CAST_CONNECT_RETRIES",
     ]
-    rows = []
+    rows = camera_rows()
     for name in names:
         value = getattr(Config, name, None)
         rows.append({"Setting": name, "Value": mask_value(name, value)})

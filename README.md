@@ -21,10 +21,10 @@ Async system that captures images from RTSP video streams, analyzes them for hum
 - **Duplicate filtering** — suppresses identical notifications within 5 seconds
 - **Health checks** for external dependencies, including a zero-token DeepSeek probe
 - **SQLite event store** — WAL-mode `events.db` with retention, plus `events.json` for compatibility
-- **Streamlit dashboard** — six pages with auto-refreshing fragments, gallery,
-  health probe, log tail, and masked settings, styled with an Atlas-inspired
-  paper/ink theme, KPI cards, and a pipeline strip (`assets/brand.svg` holds the
-  sidebar mark).
+- **Streamlit dashboard** — seven pages with auto-refreshing fragments, a live
+  MJPEG camera view, gallery, health probe, log tail, and masked settings, styled
+  with an Atlas-inspired paper/ink theme, KPI cards, and a pipeline strip
+  (`assets/brand.svg` holds the sidebar mark).
 - **Privacy controls** — `VISION_FALLBACK_PROVIDER=none`, `detail: low`, local-only Ollama mode, and `CAST_AUDIO_SOURCE=local`
 - **Packaging and quality gates** — `pyproject.toml`, `rtsp-processing` console script, ruff, mypy, pytest, coverage
 
@@ -137,6 +137,16 @@ single camera named `default`.
 CAMERAS=[{"name":"front","url":"rtsp://user:pass@192.168.1.100/stream"},{"name":"back","url":"rtsp://user:pass@192.168.1.101/stream"}]
 ```
 
+The JSON must fit on one line, or you can wrap it in single quotes to spread
+each camera over its own line:
+
+```bash
+CAMERAS='[
+  {"name":"front","url":"rtsp://user:pass@192.168.1.100/stream"},
+  {"name":"back","url":"rtsp://user:pass@192.168.1.101/stream"}
+]'
+```
+
 How the multi-camera process shares work:
 
 | Concern | Scope |
@@ -155,8 +165,9 @@ an existing database. Processing throughput is bounded by CPU: one YOLO pass run
 per camera per tick, so a handful of cameras per host is realistic.
 
 The dashboard filters by camera on Live events and Detections, groups the 24 h
-chart by camera, and shows the masked camera list on Settings. Health checks
-report one `rtsp_stream:<name>` result per camera when more than one is configured.
+chart by camera, and lists each configured camera on its own line on Settings.
+Health checks report one `rtsp_stream:<name>` result per camera when more than
+one is configured.
 
 ### Person Gate
 YOLOv8 screens frames before the vision model runs. It is the **recall** stage:
@@ -354,6 +365,7 @@ python -m streamlit run src/ui_dashboard.py
 
 **Dashboard Features:**
 - 📊 **Overview** — the three newest confirmed captures with a full-frame detail popup, confirmed persons, captures, notifications, 24 h event count, 24 h activity chart, provider strip, and 24 h token/cost telemetry
+- 🎥 **Live** — side-by-side MJPEG previews for every configured camera, read and streamed by the dashboard process itself, with per-camera status and a switch that releases the camera connections
 - 📡 **Live events** — filter by type, search payloads, page through history, pause, select a row for a popup with the capture image, analysis telemetry, and announcement, with auto-refreshing fragments
 - 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
@@ -370,6 +382,7 @@ python -m streamlit run src/ui_dashboard.py
 **UI notes:**
 - Metrics come from the SQLite store, so they are lifetime and 24 h totals rather than a 100-event window.
 - The dashboard opens the store read-only. If `events.db` does not exist yet, it falls back to `events.json` and shows a warning.
+- The Live page opens its own RTSP readers per camera and serves them as MJPEG from a random local port; the page only embeds the resulting images. Readers stop after two minutes without a viewer, and the **Live preview** switch releases them immediately. When the capture worker runs (`--with-ui`), each camera holds two connections: one for detection and one for the dashboard. Allow the port through the local firewall if you watch from another device.
 - Set `DASHBOARD_ACCESS_TOKEN` before exposing the dashboard beyond localhost; the page then requires the token before rendering.
 - Pruning from the Settings page permanently deletes old events and captures, so it is behind an explicit confirmation checkbox.
 

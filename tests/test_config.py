@@ -103,6 +103,20 @@ def test_custom_message_template_is_never_overridden(configured, monkeypatch):
     assert Config.message_template() == "Heads up: {desc}"
 
 
+def test_explicit_default_text_template_still_opts_out(configured, monkeypatch):
+    """Setting the template to the default text keeps the old wording."""
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream"},'
+        '{"name":"back","url":"rtsp://b/stream"}]')
+    monkeypatch.setattr(Config, "BROADCAST_MESSAGE_TEMPLATE",
+                        "Person detected: {desc}")
+    monkeypatch.setattr(Config, "_BROADCAST_TEMPLATE_ENV",
+                        "Person detected: {desc}")
+
+    assert Config.message_template() == "Person detected: {desc}"
+
+
 def test_google_hub_target_requires_device_ip(configured, monkeypatch):
     monkeypatch.setattr(Config, "NOTIFICATION_TARGET", "google_hub")
     assert any("GOOGLE_DEVICE_IP is required" in e
