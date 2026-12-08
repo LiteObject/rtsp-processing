@@ -235,6 +235,24 @@ def test_malformed_roi_is_reported(configured, monkeypatch):
                for e in Config.validation_errors())
 
 
+def test_malformed_motion_door_roi_names_the_setting(configured, monkeypatch):
+    monkeypatch.setattr(Config, "MOTION_DOOR_ROI", "0.1,0.1;0.9,0.9")
+
+    assert any("MOTION_DOOR_ROI needs at least three points" in e
+               for e in Config.validation_errors())
+
+
+def test_motion_burst_bounds_are_reported(configured, monkeypatch):
+    monkeypatch.setattr(Config, "MOTION_BURST_FRAMES", 1)
+    monkeypatch.setattr(Config, "MOTION_MIN_CHANGE", 0.0)
+
+    errors = Config.validation_errors()
+    assert any("MOTION_BURST_FRAMES must be between 2 and 10" in e
+               for e in errors)
+    assert any("MOTION_MIN_CHANGE must be between 0.0 and 1.0" in e
+               for e in errors)
+
+
 def test_persistence_window_must_cover_min_hits(configured, monkeypatch):
     monkeypatch.setattr(Config, "YOLO_MIN_HITS", 4)
     monkeypatch.setattr(Config, "YOLO_HIT_WINDOW", 3)

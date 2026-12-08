@@ -211,6 +211,27 @@ one by up to `(YOLO_MIN_HITS - 1) * CAPTURE_INTERVAL` seconds.
 
 `python -m src.app` validates the configuration first and exits with status 1 listing every problem, instead of failing later inside the pipeline. `--ui` only needs enough configuration to read the event store, so it starts without a complete pipeline configuration.
 
+### Direction of travel
+
+`CAPTURE_INTERVAL` is too sparse to see walking direction, so each detection can
+collect a sub-second burst of extra YOLO passes and compare the nearest
+person's box across it. The announcement then appends a direction sentence:
+
+```bash
+MOTION_BURST_FRAMES=4       # burst length, including the analysed frame
+MOTION_BURST_INTERVAL=0.4   # seconds between burst frames
+MOTION_MIN_CHANGE=0.08      # 8% box-height change counts as movement
+MOTION_DOOR_ROI=            # x,y;x,y;... polygon around the door
+```
+
+A growing box reads as "The person is approaching the camera."; a shrinking box
+as "The person is moving away from the camera.". With `MOTION_DOOR_ROI` set, a
+person whose feet are inside the polygon is announced as "at the door", and
+feet moving toward the polygon read as "approaching the door". The burst adds up
+to `(MOTION_BURST_FRAMES - 1) * MOTION_BURST_INTERVAL` seconds before the
+notification and no API tokens, because it reuses YOLO. Settings → **Announce
+direction of movement** turns the burst on or off while the worker runs.
+
 ### Config Class
 All settings are centralized in `src/config.py` with validation and defaults.
 
@@ -339,12 +360,13 @@ python -m src.notification_dispatcher --test
 ```
 This sends a demo announcement and, with `--test`, a test message to every configured provider.
 
-#### Muting and volume
+#### Muting, volume, and direction
 Settings → **Enable person-detection announcements** mutes every target instantly,
-and **Chromecast announcement volume** (0–100%) sets the Google Home/Cast device
+**Announce direction of movement** toggles the burst motion analysis, and
+**Chromecast announcement volume** (0–100%) sets the Google Home/Cast device
 level before each announcement, overriding `BROADCAST_VOLUME`.
-Both are stored in `runtime_settings.json` (`RUNTIME_SETTINGS_PATH` moves it), and
-the worker re-reads them for each announcement, so no restart is needed.
+All three are stored in `runtime_settings.json` (`RUNTIME_SETTINGS_PATH` moves it),
+and the worker re-reads them while it runs, so no restart is needed.
 Capture and analysis keep running while muted; the explicit test button still speaks.
 
 ### 3. Discover Google Devices
@@ -385,7 +407,7 @@ python -m streamlit run src/ui_dashboard.py
 - 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
 - 📋 **Logs** — tail with level filter and download
-- ⚙️ **Settings** — live announcement mute switch and Chromecast volume slider, masked configuration, data-handling notes, retention summary, and an explicit prune action
+- ⚙️ **Settings** — live announcement mute and direction-of-movement switches, Chromecast volume slider, masked configuration, data-handling notes, retention summary, and an explicit prune action
 - 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
 - 🎨 **Theme** — Atlas-inspired tokens in `.streamlit/config.toml` (paper/ink palette, Bahnschrift/Consolas stacks, 5.6 px radii) with KPI cards, section eyebrows, a pipeline strip, and status badges from `src/dashboard/theme.py`
 

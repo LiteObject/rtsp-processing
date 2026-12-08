@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from logging.handlers import RotatingFileHandler
+from typing import Callable, Tuple
 
 from .config import Config
 from .event_broadcaster import broadcaster
@@ -36,6 +37,20 @@ SHUTDOWN_POLL_SECONDS = 0.2
 SKIP_WARNING_INTERVAL = 60.0
 # How long the UI mode waits for the pipeline thread after the dashboard exits.
 WORKER_SHUTDOWN_TIMEOUT = 15.0
+
+
+def _frame_source_for(
+        readers: dict[str, RTSPStreamReader],
+        name: str) -> Callable[[], Tuple[object, int]]:
+    """Deferred live-frame accessor for the motion burst.
+
+    Services are constructed before the readers exist, and the burst only
+    pulls frames once the pipeline is running, so the lookup happens lazily.
+    """
+    def latest() -> Tuple[object, int]:
+        return readers[name].latest()
+
+    return latest
 
 
 def print_config_summary():
@@ -223,6 +238,7 @@ async def run_pipeline(stop_event: threading.Event | None = None, *,
                 camera=camera.name,
                 token_budget=budget,
                 close_dispatcher=False,
+                frame_source=_frame_source_for(readers, camera.name),
             )
     except ValueError as exc:
         LOGGER.error("Configuration invalid: %s", exc)

@@ -424,3 +424,79 @@ async def test_broadcast_template_controls_the_spoken_phrase(service, monkeypatc
 
     assert processing.dispatcher.messages[-1][0] == (
         "Heads up: Someone is at the door.")
+
+
+@pytest.mark.anyio
+async def test_burst_motion_is_appended_to_the_announcement(
+        configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    responses = iter([[(10, 10, 30, 50)], [(10, 2, 30, 58)]])
+    frames = [(np.zeros((100, 100, 3), dtype=np.uint8), 1)]
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder,
+        detector=lambda *a, **k: next(responses),
+        frame_source=lambda: frames.pop(0),
+    )
+    monkeypatch.setattr(processing.config, "MOTION_BURST_FRAMES", 2)
+    monkeypatch.setattr(processing.config, "MOTION_BURST_INTERVAL", 0.0)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is at the steps."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+
+    assert dispatcher.messages[-1][0] == (
+        "Person detected: Someone is at the steps. "
+        "The person is approaching the camera.")
+    confirmed = _events_of(recorder, "detection", "person_confirmed")[-1]
+    assert "approaching the camera" in confirmed["description"]
+
+
+@pytest.mark.anyio
+async def test_motion_switch_off_skips_the_burst(configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    calls = []
+
+    def detector(*args, **kwargs):
+        calls.append(1)
+        return [(10, 10, 30, 50)]
+
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder, detector=detector,
+        frame_source=lambda: (np.zeros((100, 100, 3), dtype=np.uint8), 2),
+    )
+    monkeypatch.setattr(
+        services.runtime_settings, "motion_detection_enabled", lambda: False)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is at the steps."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+
+    assert len(calls) == 1
+    assert dispatcher.messages[-1][0] == (
+        "Person detected: Someone is at the steps.")
+
+
+def test_motion_sentence_survives_the_tts_limit():
+    announcement = (
+        "A tall person in a bright yellow raincoat carrying an umbrella is "
+        "walking past the front steps.")
+
+    combined = services._compose_announcement(
+        announcement, "The person is approaching the door.", 60)
+
+    assert combined.endswith("The person is approaching the door.")
+    assert len(combined) <= 60

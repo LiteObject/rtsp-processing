@@ -66,6 +66,19 @@ def set_notifications_enabled(enabled: bool) -> None:
     save(settings)
 
 
+def motion_detection_enabled() -> bool:
+    """Return the burst-motion switch (enabled unless explicitly disabled)."""
+    value = load().get("motion_detection_enabled", True)
+    return value if isinstance(value, bool) else True
+
+
+def set_motion_detection_enabled(enabled: bool) -> None:
+    """Persist the burst-motion switch for the running worker."""
+    settings = load()
+    settings["motion_detection_enabled"] = bool(enabled)
+    save(settings)
+
+
 def chromecast_volume(default: float) -> float:
     """Return the announcement volume override, or ``default`` when unset."""
     value = load().get("chromecast_volume")

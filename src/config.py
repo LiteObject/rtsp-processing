@@ -259,6 +259,16 @@ class Config:
     YOLO_MIN_HITS = _env_int("YOLO_MIN_HITS", 1)
     YOLO_HIT_WINDOW = _env_int("YOLO_HIT_WINDOW", 3)
 
+    # Burst motion. CAPTURE_INTERVAL is too sparse to see walking direction, so
+    # a detection can trigger this sub-second burst of extra YOLO passes. The
+    # runtime settings switch (Settings page) decides whether it runs.
+    MOTION_BURST_FRAMES = _env_int("MOTION_BURST_FRAMES", 4)
+    MOTION_BURST_INTERVAL = _env_float("MOTION_BURST_INTERVAL", 0.4)
+    # Relative box-height change across the burst that counts as movement.
+    MOTION_MIN_CHANGE = _env_float("MOTION_MIN_CHANGE", 0.08)
+    # Normalized polygon "x1,y1;x2,y2;..."; empty disables door wording.
+    MOTION_DOOR_ROI = _env_str("MOTION_DOOR_ROI", "")
+
     # Event store settings (UIM-01/UIM-17)
     EVENT_STORE_PATH = _env_str("EVENT_STORE_PATH", "events.db")
     EVENTS_RETENTION_DAYS = _env_int("EVENTS_RETENTION_DAYS", 30)
@@ -464,15 +474,23 @@ class Config:
         if cls.YOLO_HIT_WINDOW < cls.YOLO_MIN_HITS:
             errors.append("YOLO_HIT_WINDOW must be >= YOLO_MIN_HITS")
 
+        if not 2 <= cls.MOTION_BURST_FRAMES <= 10:
+            errors.append("MOTION_BURST_FRAMES must be between 2 and 10")
+        if not 0.0 < cls.MOTION_BURST_INTERVAL <= 5.0:
+            errors.append("MOTION_BURST_INTERVAL must be between 0.0 and 5.0")
+        if not 0.0 < cls.MOTION_MIN_CHANGE <= 1.0:
+            errors.append("MOTION_MIN_CHANGE must be between 0.0 and 1.0")
+
         try:
             from .person_gate import parse_roi
         except ImportError:  # pragma: no cover - optional dependency
             pass
         else:
-            try:
-                parse_roi(cls.YOLO_ROI)
-            except ValueError as exc:
-                errors.append(str(exc))
+            for name in ("YOLO_ROI", "MOTION_DOOR_ROI"):
+                try:
+                    parse_roi(getattr(cls, name), name)
+                except ValueError as exc:
+                    errors.append(str(exc))
 
         for name in ("VISION_INPUT_PRICE_PER_M", "VISION_OUTPUT_PRICE_PER_M"):
             if getattr(cls, name) < 0:

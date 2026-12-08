@@ -40,6 +40,25 @@ def test_corrupt_file_falls_back_to_enabled(settings_file):
     assert runtime_settings.notifications_enabled() is True
 
 
+def test_motion_switch_defaults_to_enabled_and_round_trips(settings_file):
+    assert runtime_settings.motion_detection_enabled() is True
+
+    runtime_settings.set_motion_detection_enabled(False)
+    assert runtime_settings.motion_detection_enabled() is False
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "motion_detection_enabled": False}
+
+    runtime_settings.set_motion_detection_enabled(True)
+    assert runtime_settings.motion_detection_enabled() is True
+
+
+def test_motion_switch_ignores_non_boolean_values(settings_file):
+    settings_file.write_text(
+        json.dumps({"motion_detection_enabled": "off"}), encoding="utf-8")
+
+    assert runtime_settings.motion_detection_enabled() is True
+
+
 def test_chromecast_volume_defaults_and_round_trips(settings_file):
     assert runtime_settings.chromecast_volume(0.8) == 0.8
 

@@ -9,7 +9,7 @@ import time
 from datetime import date
 from typing import Any, Callable, Dict, Optional
 
-from . import runtime_settings
+from . import motion, runtime_settings
 from .config import Config
 from .computer_vision import person_boxes_yolov8_frame
 from .event_broadcaster import broadcaster
@@ -34,6 +34,28 @@ def _frame_shape(frame) -> tuple[int, int] | None:
     if shape is None or len(shape) < 2:
         return None
     return int(shape[0]), int(shape[1])
+
+
+def _detection_boxes(detection) -> list[tuple[int, int, int, int]]:
+    """Normalize a detector result into person boxes."""
+    if isinstance(detection, bool):
+        return [(0, 0, 1, 1)] if detection else []
+    return list(detection or [])
+
+
+def _compose_announcement(description: str, motion_sentence: str,
+                          limit: int) -> str:
+    """Append the motion sentence, trimming the description to fit ``limit``."""
+    if not motion_sentence:
+        return description
+    base = description.strip()
+    room = max(0, int(limit) - len(motion_sentence) - 1)
+    if room and len(base) > room:
+        base = base[:room].rstrip()
+        if " " in base:
+            base = base.rsplit(" ", 1)[0]
+        base = base.rstrip(" ,.;:")
+    return f"{base} {motion_sentence}" if base else motion_sentence
 
 
 def _remove_image(image_path: str) -> None:
@@ -174,6 +196,7 @@ class AsyncRTSPProcessingService:
         event_sink=None,
         detector: Optional[Callable[..., Any]] = None,
         analyzer: Optional[Callable[..., Any]] = None,
+        frame_source: Optional[Callable[[], Any]] = None,
         camera: Optional[str] = None,
         image_dir: Optional[str] = None,
         token_budget: Optional[TokenBudget] = None,
@@ -196,12 +219,16 @@ class AsyncRTSPProcessingService:
         self._close_dispatcher = close_dispatcher
         self._detector = detector or person_boxes_yolov8_frame
         self._analyzer = analyzer or analyze_image_async
+        # Returns (frame, sequence) from the live stream for the motion burst.
+        self._frame_source = frame_source
         self._gate = PersonGate(
             min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
             roi=parse_roi(self.config.YOLO_ROI),
             min_hits=self.config.YOLO_MIN_HITS,
             window=self.config.YOLO_HIT_WINDOW,
         )
+        self._door_roi = parse_roi(self.config.MOTION_DOOR_ROI,
+                                   "MOTION_DOOR_ROI")
         self._throttle = AnalysisThrottle(
             self.config.ANALYSIS_COOLDOWN_SECONDS,
             self.config.MAX_ANALYSES_PER_HOUR,
@@ -311,6 +338,27 @@ class AsyncRTSPProcessingService:
             output_tokens=result.get("output_tokens"),
         )
 
+    async def _observe_motion(self, first_boxes, first_frame) -> motion.MotionReading:
+        """Collect a short burst and classify the nearest person's travel."""
+        samples = [(_detection_boxes(first_boxes), _frame_shape(first_frame))]
+        last_sequence = None
+        frames_total = max(2, int(self.config.MOTION_BURST_FRAMES))
+        for _ in range(frames_total - 1):
+            await asyncio.sleep(max(0.0, float(self.config.MOTION_BURST_INTERVAL)))
+            if self._frame_source is None:  # pragma: no cover - defensive
+                break
+            frame, sequence = self._frame_source()
+            if frame is None or frame is first_frame or \
+                    sequence == last_sequence:
+                continue
+            last_sequence = sequence
+            detection = await asyncio.to_thread(
+                self._detector, frame, self.config.YOLO_MODEL_PATH)
+            samples.append(
+                (_detection_boxes(detection), _frame_shape(frame)))
+        return motion.classify(
+            samples, self._door_roi, self.config.MOTION_MIN_CHANGE)
+
     async def process_frame_async(self, frame) -> bool:
         """Process single frame asynchronously."""
         # Input validation
@@ -367,6 +415,15 @@ class AsyncRTSPProcessingService:
                 return False
             self._throttle.record(boxes)
 
+            motion_sentence = ""
+            if self._frame_source is not None and \
+                    runtime_settings.motion_detection_enabled():
+                reading = await self._observe_motion(boxes, frame)
+                motion_sentence = motion.describe(reading)
+                if motion_sentence:
+                    log.info("Burst motion: %s (%.2f)",
+                             motion_sentence, reading.change)
+
             # Save frame to disk only when a person is detected and analyzed
             os.makedirs(self.image_dir, exist_ok=True)
             # Retention runs before the write so the new frame is never a victim.
@@ -422,6 +479,10 @@ class AsyncRTSPProcessingService:
             if status == AnalysisStatus.PERSON.value:
                 announcement = result.get("announcement") or result.get(
                     "description", "Unknown")
+                if motion_sentence:
+                    announcement = _compose_announcement(
+                        str(announcement), motion_sentence,
+                        self.config.DESCRIPTION_MAX_CHARS)
                 self._emit(
                     EventType.DETECTION,
                     DetectionEvent(
@@ -430,7 +491,7 @@ class AsyncRTSPProcessingService:
                     frame_id,
                 )
                 await self._handle_person_detected_async(
-                    image_path, result, frame_id)
+                    image_path, result, frame_id, announcement=announcement)
                 return True
 
             if status == AnalysisStatus.NO_PERSON.value:
@@ -455,9 +516,10 @@ class AsyncRTSPProcessingService:
             log.exception("Error processing frame: %s", e)
             return False
 
-    async def _handle_person_detected_async(self, image_path: str,
-                                            result: Dict[str, Any],
-                                            frame_id: str | None = None) -> None:
+    async def _handle_person_detected_async(
+            self, image_path: str, result: Dict[str, Any],
+            frame_id: str | None = None,
+            announcement: str | None = None) -> None:
         """Mark the capture and start the announcement without blocking the frame slot."""
         # Rename image file
         base, ext = os.path.splitext(image_path)
@@ -475,14 +537,17 @@ class AsyncRTSPProcessingService:
                        frame_id)
 
         self._track_notification(
-            self._announce_async(detected_path, result, frame_id))
+            self._announce_async(detected_path, result, frame_id,
+                                 announcement=announcement))
 
     async def _announce_async(self, detected_path: str,
                               result: Dict[str, Any],
-                              frame_id: str | None = None) -> None:
+                              frame_id: str | None = None,
+                              announcement: str | None = None) -> None:
         """Send the notification and publish its outcome."""
-        announcement = result.get("announcement") or result.get(
-            "description", "Person detection unknown")
+        if announcement is None:
+            announcement = result.get("announcement") or result.get(
+                "description", "Person detection unknown")
         message = self.config.message_template().format(
             desc=announcement, announcement=announcement,
             camera=self.camera or "camera")

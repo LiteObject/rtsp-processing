@@ -129,6 +129,10 @@ def test_settings_offers_live_notification_controls(dashboard_env):
                if widget.label == "Enable person-detection announcements"]
     assert toggles and toggles[0].value is True
 
+    motion = [widget for widget in at.toggle
+              if widget.label == "Announce direction of movement"]
+    assert motion and motion[0].value is True
+
     sliders = [widget for widget in at.slider
                if widget.label == "Chromecast announcement volume"]
     assert sliders

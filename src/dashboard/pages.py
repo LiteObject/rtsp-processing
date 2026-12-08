@@ -776,6 +776,22 @@ def settings() -> None:
         else:
             st.rerun()
 
+    motion_enabled = runtime_settings.motion_detection_enabled()
+    requested_motion = st.toggle(
+        "Announce direction of movement",
+        value=motion_enabled,
+        help="Adds a sub-second burst of YOLO frames at detection time so the "
+             "announcement can say whether the person is approaching or moving "
+             "away. Set MOTION_DOOR_ROI to announce movement toward the door. "
+             "Off means the announcement keeps the vision model's wording only.")
+    if requested_motion != motion_enabled:
+        try:
+            runtime_settings.set_motion_detection_enabled(requested_motion)
+        except OSError as exc:
+            st.error(f"Could not save the motion switch: {exc}")
+        else:
+            st.rerun()
+
     default_volume = Config.BROADCAST_VOLUME
     current_volume = runtime_settings.chromecast_volume(default_volume)
     volume_percent = st.slider(
@@ -794,6 +810,10 @@ def settings() -> None:
     st.caption(
         f"Target: `{Config.NOTIFICATION_TARGET}` · "
         + ("announcements are enabled." if enabled else "announcements are muted."))
+    st.caption(
+        "Direction of movement is "
+        + ("announced after a short frame burst."
+           if motion_enabled else "not announced."))
     st.caption(
         f"Volume {volume_percent}% overrides BROADCAST_VOLUME "
         f"({round(default_volume * 100)}%) for announcements.")

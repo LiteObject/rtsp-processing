@@ -26,11 +26,12 @@ OUTSIDE_ROI = "outside_roi"
 PERSISTENCE = "persistence"
 
 
-def parse_roi(spec: str) -> tuple[Point, ...]:
+def parse_roi(spec: str, field: str = "YOLO_ROI") -> tuple[Point, ...]:
     """Parse a normalized polygon such as ``"0.1,0.4;0.9,0.4;0.9,1.0"``.
 
     Points are fractions of the frame width and height, so one region works at
     any capture resolution. An empty value means "whole frame" and returns ().
+    ``field`` names the setting in error messages.
     """
     text = (spec or "").strip()
     if not text:
@@ -43,18 +44,18 @@ def parse_roi(spec: str) -> tuple[Point, ...]:
             continue
         parts = [part.strip() for part in chunk.split(",")]
         if len(parts) != 2:
-            raise ValueError(f"YOLO_ROI point {chunk!r} must be 'x,y'")
+            raise ValueError(f"{field} point {chunk!r} must be 'x,y'")
         try:
             x, y = (float(part) for part in parts)
         except ValueError as exc:
             raise ValueError(
-                f"YOLO_ROI point {chunk!r} must be numeric") from exc
+                f"{field} point {chunk!r} must be numeric") from exc
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
-            raise ValueError(f"YOLO_ROI point {chunk!r} must be within 0..1")
+            raise ValueError(f"{field} point {chunk!r} must be within 0..1")
         points.append((x, y))
 
     if len(points) < 3:
-        raise ValueError("YOLO_ROI needs at least three points")
+        raise ValueError(f"{field} needs at least three points")
     return tuple(points)
 
 

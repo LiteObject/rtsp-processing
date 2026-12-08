@@ -10,6 +10,15 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ### Added
 
+- **Direction-of-travel announcements.** Each detection can collect a
+  sub-second burst of extra YOLO passes (`MOTION_BURST_FRAMES`,
+  `MOTION_BURST_INTERVAL`) and compare the nearest person's box across it, so
+  the announcement appends whether the person is approaching or moving away
+  from the camera. `MOTION_DOOR_ROI` adds "at the door" / "approaching the
+  door" wording. The burst costs no API tokens, adds at most
+  `(MOTION_BURST_FRAMES - 1) * MOTION_BURST_INTERVAL` seconds of latency, and
+  is controlled at runtime by Settings → **Announce direction of movement**
+  (`motion_detection_enabled` in `runtime_settings.json`).
 - **Live camera previews.** A new dashboard **Live** page keeps its own
   `RTSPStreamReader` per configured camera and relays the newest frames as
   multipart MJPEG from a local, per-process-keyed endpoint; the page embeds the
