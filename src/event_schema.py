@@ -22,6 +22,9 @@ class EventType(str, Enum):
 
 IMAGE_PATH_FIELD = "path"
 
+# Recorded as the notification status when Settings mute the announcement.
+NOTIFICATION_MUTED = "muted"
+
 
 def new_frame_id() -> str:
     """Return a short correlation id for one capture/analysis cycle."""
@@ -98,12 +101,13 @@ class AnalysisEvent:
 
 @dataclass(frozen=True)
 class NotificationEvent:
-    """Result of dispatching an announcement."""
+    """Result of dispatching an announcement, or why none was dispatched."""
 
     success: bool
     message: str
     target: str
     path: Optional[str] = None
+    status: Optional[str] = None
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -113,6 +117,8 @@ class NotificationEvent:
         }
         if self.path:
             payload[IMAGE_PATH_FIELD] = self.path
+        if self.status:
+            payload["status"] = self.status
         return payload
 
 

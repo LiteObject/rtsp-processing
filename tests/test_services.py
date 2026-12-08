@@ -242,13 +242,16 @@ async def test_muted_announcements_skip_the_dispatcher(service, monkeypatch):
 
     monkeypatch.setattr(processing, "_analyzer", person)
     monkeypatch.setattr(
-        services.runtime_settings, "notifications_enabled", lambda: False)
+        services.runtime_settings, "notifications_enabled", lambda *a, **k: False)
 
     assert await processing.process_frame_async(_frame()) is True
     await processing.drain_notifications()
 
     assert processing.dispatcher.messages == []
-    assert _events_of(recorder, "notification") == []
+    muted = _events_of(recorder, "notification", "muted")[-1]
+    assert muted["success"] is False
+    assert muted["message"] == "Person detected: Someone is at the door."
+    assert muted["path"].endswith("_Detected.jpg")
     assert _events_of(recorder, "image", "detected")
 
 

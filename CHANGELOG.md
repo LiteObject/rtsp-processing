@@ -130,6 +130,10 @@ This release covers Phases 0–5 of the improvement plan.
   calls run off the event loop.
 - Per-thread pyttsx3 usage and safe temporary audio files on Windows.
 - Dashboard escapes event values and never sends raw secrets to the browser.
+- A muted announcement is now recorded as a `notification` event with
+  `status: "muted"` instead of only a log line, so the dashboard can explain
+  why a confirmed person produced no sound. Muted skips are excluded from the
+  "sent" total.
 
 ### Removed
 

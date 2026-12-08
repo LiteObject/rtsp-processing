@@ -19,6 +19,7 @@ from .event_schema import (
     DetectionEvent,
     EventType,
     ImageEvent,
+    NOTIFICATION_MUTED,
     NotificationEvent,
     new_frame_id,
 )
@@ -637,6 +638,18 @@ class AsyncRTSPProcessingService:
             self.logger.info(
                 "Announcements are disabled for %s; skipping: %s",
                 self.camera or "all cameras", message)
+            # Record the mute so the dashboard can explain the silence.
+            self._emit(
+                EventType.NOTIFICATION,
+                NotificationEvent(
+                    success=False,
+                    message=message,
+                    target=self.notification_target.value,
+                    path=detected_path,
+                    status=NOTIFICATION_MUTED,
+                ).to_payload(),
+                frame_id,
+            )
             return
 
         success = await self.dispatcher.notify(

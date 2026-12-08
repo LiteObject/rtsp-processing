@@ -368,6 +368,7 @@ def capture_details(store: Optional[EventStore],
                 "success": payload.get("success"),
                 "message": payload.get("message"),
                 "target": payload.get("target"),
+                "status": payload.get("status"),
             }
     return details
 

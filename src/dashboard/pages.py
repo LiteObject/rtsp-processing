@@ -37,6 +37,7 @@ from src.dashboard.theme import (
     pipeline_strip,
     section_header,
 )
+from src.event_schema import NOTIFICATION_MUTED
 from src.event_store import EventStore
 from src.image_capture import cleanup_old_images
 from src.notification_dispatcher import NotificationDispatcher
@@ -102,11 +103,15 @@ def _metrics(store: Optional[EventStore]) -> dict[str, Any]:
         return {}
     day_ago = datetime.now() - timedelta(hours=24)
     tokens = store.token_totals(day_ago)
+    muted_notifications = store.count(event_type="notification",
+                                      status=NOTIFICATION_MUTED)
     return {
         "by_type": store.type_totals(),
         "confirmed": store.count(event_type="detection",
                                  status="person_confirmed"),
-        "notifications": store.count(event_type="notification"),
+        # Muted skips are recorded but never dispatched, so keep them out of "sent".
+        "notifications": (store.count(event_type="notification")
+                          - muted_notifications),
         "notification_failures": store.count(event_type="notification",
                                              status="error"),
         "last_24h": store.count(since=day_ago),
@@ -577,9 +582,13 @@ def _announcement_section(details: dict[str, Any]) -> None:
         st.write(announcement)
         if notification:
             target = notification.get("target") or "unknown target"
-            st.caption(
-                f"{'✅ Sent' if notification.get('success') else '⚠️ Not sent'} "
-                f"to {target}")
+            if notification.get("status") == NOTIFICATION_MUTED:
+                st.caption(
+                    "🔇 Announcements are muted in Settings; nothing was spoken.")
+            else:
+                st.caption(
+                    f"{'✅ Sent' if notification.get('success') else '⚠️ Not sent'} "
+                    f"to {target}")
         else:
             st.caption("No notification was recorded for this capture.")
     else:
