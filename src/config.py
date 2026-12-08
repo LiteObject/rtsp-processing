@@ -255,6 +255,9 @@ class Config:
     YOLO_MIN_BOX_HEIGHT = _env_float("YOLO_MIN_BOX_HEIGHT", 0.03)
     # Normalized polygon "x1,y1;x2,y2;..."; empty means the whole frame.
     YOLO_ROI = _env_str("YOLO_ROI", "")
+    # When true, YOLO_ROI only decides whether to announce: people outside it
+    # are still captured and analysed, but stay silent.
+    YOLO_ROI_ANNOUNCE_ONLY = _env_flag("YOLO_ROI_ANNOUNCE_ONLY", False)
     # Require a hit in N of the last M frames; 1 announces the first hit.
     YOLO_MIN_HITS = _env_int("YOLO_MIN_HITS", 1)
     YOLO_HIT_WINDOW = _env_int("YOLO_HIT_WINDOW", 3)

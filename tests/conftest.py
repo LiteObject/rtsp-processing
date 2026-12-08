@@ -67,6 +67,7 @@ def configured(monkeypatch, tmp_path):
         "YOLO_MAX_DET": 20,
         "YOLO_MIN_BOX_HEIGHT": 0.03,
         "YOLO_ROI": "",
+        "YOLO_ROI_ANNOUNCE_ONLY": False,
         "YOLO_MIN_HITS": 1,
         "YOLO_HIT_WINDOW": 3,
         "MOTION_BURST_FRAMES": 4,

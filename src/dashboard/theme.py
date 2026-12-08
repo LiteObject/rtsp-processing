@@ -21,6 +21,7 @@ import streamlit as st
 STATUS_STYLES = {
     "person_confirmed": ("ok", "Person confirmed"),
     "person_not_confirmed": ("warn", "No person"),
+    "person_outside_roi": ("muted", "Outside ROI"),
     "no_person": ("muted", "No person"),
     "saved": ("info", "Saved"),
     "detected": ("ok", "Detected"),
@@ -37,6 +38,7 @@ STATUS_STYLES = {
 STATUS_ICONS = {
     "person_confirmed": "check_circle",
     "person_not_confirmed": "visibility_off",
+    "person_outside_roi": "visibility_off",
     "no_person": "visibility_off",
     "saved": "photo_camera",
     "detected": "photo_camera",

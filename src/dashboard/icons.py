@@ -9,6 +9,7 @@ from functools import lru_cache
 STATUS_TONES: dict[str, tuple[str, str]] = {
     "person_confirmed": ("check_circle", "ok"),
     "person_not_confirmed": ("visibility_off", "warn"),
+    "person_outside_roi": ("visibility_off", "muted"),
     "no_person": ("visibility_off", "muted"),
     "saved": ("photo_camera", "info"),
     "detected": ("photo_camera", "ok"),

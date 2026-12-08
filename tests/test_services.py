@@ -104,6 +104,63 @@ async def test_person_box_outside_roi_is_rejected(configured, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_announce_only_roi_keeps_outside_captures_silent(
+        configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.0,0.7;1.0,0.7;1.0,1.0;0.0,1.0")
+    monkeypatch.setattr(Config, "YOLO_ROI_ANNOUNCE_ONLY", True)
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder)
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 10, 30, 40)])
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "A person is on the far sidewalk."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+
+    assert dispatcher.messages == []
+    assert _events_of(recorder, "detection", "person_outside_roi")
+    assert _events_of(recorder, "analysis")[-1]["status"] == "completed"
+    detected = _events_of(recorder, "image", "detected")[-1]
+    assert os.path.exists(detected["path"])
+
+
+@pytest.mark.anyio
+async def test_announce_only_roi_still_announces_inside_the_roi(
+        configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.0,0.7;1.0,0.7;1.0,1.0;0.0,1.0")
+    monkeypatch.setattr(Config, "YOLO_ROI_ANNOUNCE_ONLY", True)
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder)
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 60, 30, 90)])
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is at the steps."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+
+    assert dispatcher.messages[-1][0] == (
+        "Person detected: Someone is at the steps.")
+    assert _events_of(recorder, "detection", "person_confirmed")
+    assert not _events_of(recorder, "detection", "person_outside_roi")
+
+
+@pytest.mark.anyio
 async def test_analysis_error_keeps_image(service, monkeypatch):
     processing, recorder = service
     monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)

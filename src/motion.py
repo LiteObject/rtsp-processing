@@ -30,11 +30,12 @@ TOWARD_DOOR = "toward_door"
 
 @dataclass(frozen=True)
 class MotionReading:
-    """Outcome of one burst: camera direction, door state, and change ratio."""
+    """Outcome of one burst: camera direction, door state, and change ratios."""
 
     direction: str = UNKNOWN
     door: str = ""
     change: float = 0.0
+    feet_change: float = 0.0
 
 
 def nearest_box(boxes: Iterable[Box]) -> Box | None:
@@ -61,6 +62,15 @@ def _relative_change(values: Sequence[float]) -> float:
     if first <= 0:
         return 0.0
     return (second - first) / first
+
+
+def _signed_direction(change: float, min_change: float) -> int:
+    """1 for growing, -1 for shrinking, 0 when inside the threshold."""
+    if change >= min_change:
+        return 1
+    if change <= -min_change:
+        return -1
+    return 0
 
 
 def _centroid(polygon: Sequence[Point]) -> Point:
@@ -102,12 +112,19 @@ def classify(
         return MotionReading()
 
     change = _relative_change(heights)
-    if change >= min_change:
-        direction = APPROACHING
-    elif change <= -min_change:
-        direction = LEAVING
+    # On a static door camera the feet slide down the frame as someone walks
+    # toward it, so the ground contact point corroborates the box height.
+    feet_change = _relative_change([point[1] for point in feet])
+    height_dir = _signed_direction(change, min_change)
+    feet_dir = _signed_direction(feet_change, min_change)
+    if height_dir and feet_dir and height_dir != feet_dir:
+        # Height and feet disagree (pose change, partial occlusion): stay silent.
+        direction = UNKNOWN
     else:
-        direction = STILL
+        step = height_dir or feet_dir
+        direction = (APPROACHING if step > 0
+                     else LEAVING if step < 0
+                     else STILL)
 
     door = ""
     if door_roi and feet:
@@ -120,7 +137,8 @@ def classify(
             if start > 0 and (start - end) / start >= min_change:
                 door = TOWARD_DOOR
 
-    return MotionReading(direction=direction, door=door, change=change)
+    return MotionReading(direction=direction, door=door, change=change,
+                         feet_change=feet_change)
 
 
 def describe(reading: MotionReading) -> str:

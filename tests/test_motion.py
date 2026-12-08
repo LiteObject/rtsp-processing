@@ -43,6 +43,28 @@ def test_steady_box_is_still_and_silent():
     assert motion.describe(reading) == ""
 
 
+def test_feet_moving_down_without_box_growth_is_approaching():
+    """A static door camera sees the feet slide down as someone walks toward it."""
+    reading = motion.classify([
+        ([(20, 40, 60, 80)], (100, 100)),   # height 40, feet y 0.80
+        ([(20, 48, 60, 88)], (100, 100)),   # height 40, feet y 0.88
+    ])
+
+    assert reading.direction == motion.APPROACHING
+    assert reading.feet_change >= 0.08
+    assert motion.describe(reading) == "The person is approaching the camera."
+
+
+def test_contradictory_height_and_feet_signals_stay_unknown():
+    reading = motion.classify([
+        ([(20, 40, 60, 80)], (100, 100)),   # height 40, feet y 0.80
+        ([(20, 10, 60, 60)], (100, 100)),   # height 50, feet y 0.60
+    ])
+
+    assert reading.direction == motion.UNKNOWN
+    assert motion.describe(reading) == ""
+
+
 def test_single_sample_is_unknown():
     reading = motion.classify([([(0, 0, 10, 20)], (100, 100))])
 

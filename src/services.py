@@ -25,7 +25,12 @@ from .event_schema import (
 from .image_analysis import AnalysisStatus, analyze_image_async
 from .image_capture import cleanup_old_images, save_frame, save_thumbnail
 from .notification_dispatcher import NotificationDispatcher, NotificationTarget
-from .person_gate import PersonGate, parse_roi
+from .person_gate import (
+    PersonGate,
+    bottom_center,
+    parse_roi,
+    point_in_polygon,
+)
 
 
 def _frame_shape(frame) -> tuple[int, int] | None:
@@ -41,6 +46,24 @@ def _detection_boxes(detection) -> list[tuple[int, int, int, int]]:
     if isinstance(detection, bool):
         return [(0, 0, 1, 1)] if detection else []
     return list(detection or [])
+
+
+def _feet_in_roi(boxes, frame_shape, roi) -> bool:
+    """True when any box's feet fall inside ``roi`` (empty ROI allows all)."""
+    if not roi:
+        return True
+    if not frame_shape or len(frame_shape) < 2:
+        return True
+    height, width = float(frame_shape[0]), float(frame_shape[1])
+    if height <= 0 or width <= 0:
+        return True
+    for box in boxes:
+        x, y = bottom_center(box)
+        nx = min(max(x / width, 0.0), 1.0 - 1e-9)
+        ny = min(max(y / height, 0.0), 1.0 - 1e-9)
+        if point_in_polygon((nx, ny), roi):
+            return True
+    return False
 
 
 def _compose_announcement(description: str, motion_sentence: str,
@@ -221,9 +244,13 @@ class AsyncRTSPProcessingService:
         self._analyzer = analyzer or analyze_image_async
         # Returns (frame, sequence) from the live stream for the motion burst.
         self._frame_source = frame_source
+        roi = parse_roi(self.config.YOLO_ROI)
+        self._announce_roi = roi if self.config.YOLO_ROI_ANNOUNCE_ONLY else ()
         self._gate = PersonGate(
             min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
-            roi=parse_roi(self.config.YOLO_ROI),
+            # Announce-only mode keeps the ROI out of the gate: people outside
+            # it are still captured and analysed, just not announced.
+            roi=() if self._announce_roi else roi,
             min_hits=self.config.YOLO_MIN_HITS,
             window=self.config.YOLO_HIT_WINDOW,
         )
@@ -356,8 +383,10 @@ class AsyncRTSPProcessingService:
                 self._detector, frame, self.config.YOLO_MODEL_PATH)
             samples.append(
                 (_detection_boxes(detection), _frame_shape(frame)))
-        return motion.classify(
+        reading = motion.classify(
             samples, self._door_roi, self.config.MOTION_MIN_CHANGE)
+        self.logger.debug("Motion burst used %d sample(s)", len(samples))
+        return reading
 
     async def process_frame_async(self, frame) -> bool:
         """Process single frame asynchronously."""
@@ -392,6 +421,8 @@ class AsyncRTSPProcessingService:
                 return False
 
             boxes = list(decision.boxes)
+            announces = _feet_in_roi(boxes, _frame_shape(frame),
+                                     self._announce_roi)
 
             allowed, reason, remaining = self._throttle.check(boxes)
             if not allowed:
@@ -416,13 +447,14 @@ class AsyncRTSPProcessingService:
             self._throttle.record(boxes)
 
             motion_sentence = ""
-            if self._frame_source is not None and \
+            if announces and self._frame_source is not None and \
                     runtime_settings.motion_detection_enabled():
                 reading = await self._observe_motion(boxes, frame)
                 motion_sentence = motion.describe(reading)
-                if motion_sentence:
-                    log.info("Burst motion: %s (%.2f)",
-                             motion_sentence, reading.change)
+                log.info(
+                    "Burst motion: %s, door=%s, height=%+.2f, feet=%+.2f",
+                    reading.direction, reading.door or "none",
+                    reading.change, reading.feet_change)
 
             # Save frame to disk only when a person is detected and analyzed
             os.makedirs(self.image_dir, exist_ok=True)
@@ -483,15 +515,32 @@ class AsyncRTSPProcessingService:
                     announcement = _compose_announcement(
                         str(announcement), motion_sentence,
                         self.config.DESCRIPTION_MAX_CHARS)
+                if announces:
+                    self._emit(
+                        EventType.DETECTION,
+                        DetectionEvent(
+                            status="person_confirmed",
+                            description=announcement).to_payload(),
+                        frame_id,
+                    )
+                    await self._handle_person_detected_async(
+                        image_path, result, frame_id,
+                        announcement=announcement)
+                    return True
+
+                log.info(
+                    "Person confirmed outside YOLO_ROI; capture kept without "
+                    "an announcement")
                 self._emit(
                     EventType.DETECTION,
                     DetectionEvent(
-                        status="person_confirmed", description=announcement
-                    ).to_payload(),
+                        status="person_outside_roi",
+                        description=announcement).to_payload(),
                     frame_id,
                 )
                 await self._handle_person_detected_async(
-                    image_path, result, frame_id, announcement=announcement)
+                    image_path, result, frame_id,
+                    announcement=announcement, notify=False)
                 return True
 
             if status == AnalysisStatus.NO_PERSON.value:
@@ -519,7 +568,8 @@ class AsyncRTSPProcessingService:
     async def _handle_person_detected_async(
             self, image_path: str, result: Dict[str, Any],
             frame_id: str | None = None,
-            announcement: str | None = None) -> None:
+            announcement: str | None = None,
+            notify: bool = True) -> None:
         """Mark the capture and start the announcement without blocking the frame slot."""
         # Rename image file
         base, ext = os.path.splitext(image_path)
@@ -536,9 +586,10 @@ class AsyncRTSPProcessingService:
                                   status="detected").to_payload(),
                        frame_id)
 
-        self._track_notification(
-            self._announce_async(detected_path, result, frame_id,
-                                 announcement=announcement))
+        if notify:
+            self._track_notification(
+                self._announce_async(detected_path, result, frame_id,
+                                     announcement=announcement))
 
     async def _announce_async(self, detected_path: str,
                               result: Dict[str, Any],

@@ -38,8 +38,8 @@ class ImageAnalysisResult(TypedDict):
     JSON contract for a vision-model reply.
     Fields:
         person_present (bool): Whether a person is visible in the frame.
-        announcement (str): One factual sentence for text-to-speech, at most DESCRIPTION_MAX_CHARS characters; no names, identities, or speculation.
-        description (str): One to three factual sentences about what is visible.
+        announcement (str): One factual sentence for text-to-speech, at most DESCRIPTION_MAX_CHARS characters; no names, identities, or speculation. Do not guess walking direction or whether the person is approaching or leaving; the system determines movement separately from multiple frames.
+        description (str): One to three factual sentences about what is visible. Do not infer travel direction or destination; state facing direction only when it is unambiguous.
         confidence (float): Confidence from 0.0 to 1.0 that a person is present.
     """
     person_present: bool

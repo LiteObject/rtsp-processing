@@ -225,12 +225,31 @@ MOTION_DOOR_ROI=            # x,y;x,y;... polygon around the door
 ```
 
 A growing box reads as "The person is approaching the camera."; a shrinking box
-as "The person is moving away from the camera.". With `MOTION_DOOR_ROI` set, a
-person whose feet are inside the polygon is announced as "at the door", and
-feet moving toward the polygon read as "approaching the door". The burst adds up
-to `(MOTION_BURST_FRAMES - 1) * MOTION_BURST_INTERVAL` seconds before the
+as "The person is moving away from the camera.". On a static door camera the
+feet also slide down the frame as someone walks toward it, so the classifier
+corroborates the box height with the feet's vertical drift and stays silent
+when the two disagree. With `MOTION_DOOR_ROI` set, a person whose feet are
+inside the polygon is announced as "at the door", and feet moving toward the
+polygon read as "approaching the door". The burst adds up to
+`(MOTION_BURST_FRAMES - 1) * MOTION_BURST_INTERVAL` seconds before the
 notification and no API tokens, because it reuses YOLO. Settings → **Announce
 direction of movement** turns the burst on or off while the worker runs.
+
+To trigger the gate (and therefore the burst) only once someone steps onto the
+property, set `YOLO_ROI` to the walkway/driveway area below the property line —
+the gate tests each box's bottom centre, i.e. where the person's feet are:
+
+```bash
+# Cover the frame below the property line (57% of the height down)
+YOLO_ROI=0.0,0.57;1.0,0.57;1.0,1.0;0.0,1.0
+```
+
+By default the ROI gates the whole pipeline: people outside it are not captured
+or analysed. Set `YOLO_ROI_ANNOUNCE_ONLY=true` to keep captures and vision
+analysis for everyone while only announcing people inside the ROI. Confirmed
+people outside it still appear in Detections as **Outside ROI** (image kept,
+one vision call per track per cooldown), and the motion burst is skipped for
+them because no announcement will follow.
 
 ### Config Class
 All settings are centralized in `src/config.py` with validation and defaults.
