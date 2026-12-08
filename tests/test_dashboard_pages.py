@@ -138,6 +138,48 @@ def test_settings_offers_live_notification_controls(dashboard_env):
     assert sliders
 
 
+def test_settings_scopes_announcement_controls_per_camera(
+        dashboard_env, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://front/stream"},'
+        '{"name":"back","url":"rtsp://back/stream"}]')
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
+    at = _run_page("settings", dashboard_env)
+
+    assert not at.exception
+    labels = [widget.label for widget in at.toggle]
+    for suffix in ("", " (front)", " (back)"):
+        assert "Enable person-detection announcements" + suffix in labels
+        assert "Announce direction of movement" + suffix in labels
+        assert "Announce only inside ROI" + suffix in labels
+
+    sliders = [widget.label for widget in at.slider]
+    assert "Property line for front" in sliders
+    assert "Property line for back" in sliders
+
+    buttons = [button.label for button in at.button]
+    assert "Save ROI for front" in buttons
+    assert "Clear ROI override" in buttons
+    assert "Load snapshot" in buttons
+
+
+def test_roi_line_value_reads_a_rectangle():
+    from src.dashboard.pages import _roi_line_value
+
+    assert _roi_line_value(
+        "0.0,0.57;1.0,0.57;1.0,1.0;0.0,1.0") == 0.57
+    assert _roi_line_value("0.1,0.2;0.5,0.1;0.9,0.8") == 0.57
+
+
+def test_template_error_checks_placeholders():
+    from src.dashboard.pages import _template_error
+
+    assert _template_error("Person at {camera}: {desc}") is None
+    assert "Unknown" in _template_error("Hello {name}")
+
+
 def test_overview_shows_token_telemetry(dashboard_env):
     at = _run_page("overview", dashboard_env)
 

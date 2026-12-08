@@ -244,16 +244,11 @@ class AsyncRTSPProcessingService:
         self._analyzer = analyzer or analyze_image_async
         # Returns (frame, sequence) from the live stream for the motion burst.
         self._frame_source = frame_source
-        roi = parse_roi(self.config.YOLO_ROI)
-        self._announce_roi = roi if self.config.YOLO_ROI_ANNOUNCE_ONLY else ()
-        self._gate = PersonGate(
-            min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
-            # Announce-only mode keeps the ROI out of the gate: people outside
-            # it are still captured and analysed, just not announced.
-            roi=() if self._announce_roi else roi,
-            min_hits=self.config.YOLO_MIN_HITS,
-            window=self.config.YOLO_HIT_WINDOW,
-        )
+        self._roi_spec: str | None = None
+        self._announce_only = False
+        self._announce_roi: tuple = ()
+        self._gate = PersonGate()
+        self._refresh_roi_policy()
         self._door_roi = parse_roi(self.config.MOTION_DOOR_ROI,
                                    "MOTION_DOOR_ROI")
         self._throttle = AnalysisThrottle(
@@ -365,6 +360,36 @@ class AsyncRTSPProcessingService:
             output_tokens=result.get("output_tokens"),
         )
 
+    def _refresh_roi_policy(self) -> None:
+        """Apply dashboard ROI edits without a restart.
+
+        The per-camera switch and polygon are re-read from runtime settings;
+        the gate is rebuilt only when the policy actually changes, and
+        announce-only mode keeps the ROI out of the gate so people outside it
+        are still captured and analysed.
+        """
+        spec = runtime_settings.roi(self.camera) or self.config.YOLO_ROI
+        announce_only = runtime_settings.announce_roi_only(
+            self.config.YOLO_ROI_ANNOUNCE_ONLY, self.camera)
+        if spec == self._roi_spec and announce_only == self._announce_only:
+            return
+        try:
+            roi = parse_roi(spec)
+        except ValueError as exc:
+            self.logger.warning(
+                "Ignoring invalid YOLO_ROI %r: %s; using the configured value",
+                spec, exc)
+            roi = parse_roi(self.config.YOLO_ROI)
+        self._roi_spec = spec
+        self._announce_only = announce_only
+        self._announce_roi = roi if announce_only else ()
+        self._gate = PersonGate(
+            min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
+            roi=() if announce_only else roi,
+            min_hits=self.config.YOLO_MIN_HITS,
+            window=self.config.YOLO_HIT_WINDOW,
+        )
+
     async def _observe_motion(self, first_boxes, first_frame) -> motion.MotionReading:
         """Collect a short burst and classify the nearest person's travel."""
         samples = [(_detection_boxes(first_boxes), _frame_shape(first_frame))]
@@ -399,6 +424,7 @@ class AsyncRTSPProcessingService:
         log = logging.LoggerAdapter(self.logger, {"frame_id": frame_id})
 
         try:
+            self._refresh_roi_policy()
             # Quick person detection with YOLOv8 (offloaded so the loop stays free)
             detection = await asyncio.to_thread(
                 self._detector, frame, self.config.YOLO_MODEL_PATH)
@@ -448,7 +474,7 @@ class AsyncRTSPProcessingService:
 
             motion_sentence = ""
             if announces and self._frame_source is not None and \
-                    runtime_settings.motion_detection_enabled():
+                    runtime_settings.motion_detection_enabled(self.camera):
                 reading = await self._observe_motion(boxes, frame)
                 motion_sentence = motion.describe(reading)
                 log.info(
@@ -599,16 +625,22 @@ class AsyncRTSPProcessingService:
         if announcement is None:
             announcement = result.get("announcement") or result.get(
                 "description", "Person detection unknown")
-        message = self.config.message_template().format(
+        template = runtime_settings.message_template(
+            self.config.message_template(), self.camera)
+        message = template.format(
             desc=announcement, announcement=announcement,
             camera=self.camera or "camera")
+        volume = runtime_settings.chromecast_volume(
+            self.config.BROADCAST_VOLUME, self.camera)
 
-        if not runtime_settings.notifications_enabled():
+        if not runtime_settings.notifications_enabled(self.camera):
             self.logger.info(
-                "Announcements are disabled in settings; skipping: %s", message)
+                "Announcements are disabled for %s; skipping: %s",
+                self.camera or "all cameras", message)
             return
 
-        success = await self.dispatcher.notify(message, self.notification_target)
+        success = await self.dispatcher.notify(
+            message, self.notification_target, volume=volume)
 
         self._emit(
             EventType.NOTIFICATION,

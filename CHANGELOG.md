@@ -10,6 +10,16 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ### Added
 
+- **Per-camera announcement settings and ROI editor.** Settings now has an
+  **All cameras** defaults tab plus one tab per camera, covering the mute
+  switch, direction-of-movement burst, announce-only ROI mode, Chromecast
+  volume, announcement template, and a **Detection ROI** editor: a property-line
+  slider drawn over a live snapshot from the camera's detection stream.
+  Overrides live under `cameras.<name>` in `runtime_settings.json`, fall back to
+  the global switches and `.env` values, and apply without a worker restart
+  (`YOLO_ROI` is re-read per frame and the person gate is rebuilt only when the
+  policy changes). Every resolved value is isolated per camera, including the
+  volume passed to the Cast/local TTS providers.
 - **Direction-of-travel announcements.** Each detection can collect a
   sub-second burst of extra YOLO passes (`MOTION_BURST_FRAMES`,
   `MOTION_BURST_INTERVAL`) and compare the nearest person's box across it, so

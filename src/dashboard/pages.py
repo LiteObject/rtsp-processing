@@ -751,72 +751,328 @@ def logs() -> None:
                        file_name="rtsp_processing_tail.log")
 
 
-def settings() -> None:
-    """Live notification switch, masked configuration, and data-handling notes."""
-    apply_theme()
-    page_header(
-        "Settings",
-        "CONFIG / LIVE SWITCH",
-        "The notification switch and volume apply immediately; other values "
-        "come from .env and apply after a worker restart.",
-    )
+def _scope_suffix(camera: Optional[str]) -> str:
+    return f" ({camera})" if camera else ""
 
-    section_header("Notifications", "LIVE")
-    enabled = runtime_settings.notifications_enabled()
+
+def _notifications_toggle(camera: Optional[str]) -> bool:
+    """Render the mute switch for one scope and save changes immediately."""
+    enabled = runtime_settings.notifications_enabled(camera)
     requested = st.toggle(
-        "Enable person-detection announcements",
+        "Enable person-detection announcements" + _scope_suffix(camera),
         value=enabled,
+        key=f"notifications_{camera or 'all'}",
         help="Muting stops announcements on every target immediately. "
              "Capture and analysis keep running.")
     if requested != enabled:
         try:
-            runtime_settings.set_notifications_enabled(requested)
+            runtime_settings.set_notifications_enabled(requested, camera)
         except OSError as exc:
             st.error(f"Could not save the notification switch: {exc}")
         else:
             st.rerun()
+    return enabled
 
-    motion_enabled = runtime_settings.motion_detection_enabled()
-    requested_motion = st.toggle(
-        "Announce direction of movement",
-        value=motion_enabled,
+
+def _motion_toggle(camera: Optional[str]) -> bool:
+    """Render the direction-of-movement switch for one scope."""
+    enabled = runtime_settings.motion_detection_enabled(camera)
+    requested = st.toggle(
+        "Announce direction of movement" + _scope_suffix(camera),
+        value=enabled,
+        key=f"motion_{camera or 'all'}",
         help="Adds a sub-second burst of YOLO frames at detection time so the "
              "announcement can say whether the person is approaching or moving "
-             "away. Set MOTION_DOOR_ROI to announce movement toward the door. "
-             "Off means the announcement keeps the vision model's wording only.")
-    if requested_motion != motion_enabled:
+             "away. Set MOTION_DOOR_ROI to announce movement toward the door.")
+    if requested != enabled:
         try:
-            runtime_settings.set_motion_detection_enabled(requested_motion)
+            runtime_settings.set_motion_detection_enabled(requested, camera)
         except OSError as exc:
             st.error(f"Could not save the motion switch: {exc}")
         else:
             st.rerun()
+    return enabled
 
-    default_volume = Config.BROADCAST_VOLUME
-    current_volume = runtime_settings.chromecast_volume(default_volume)
-    volume_percent = st.slider(
-        "Chromecast announcement volume",
-        min_value=0, max_value=100,
-        value=round(current_volume * 100), step=5,
-        help="Set on the Google Home/Cast device before each announcement.")
-    if volume_percent != round(current_volume * 100):
+
+def _announce_only_toggle(camera: Optional[str]) -> bool:
+    """Render the announce-only-ROI switch for one scope."""
+    enabled = runtime_settings.announce_roi_only(
+        Config.YOLO_ROI_ANNOUNCE_ONLY, camera)
+    requested = st.toggle(
+        "Announce only inside ROI" + _scope_suffix(camera),
+        value=enabled,
+        key=f"announce_roi_only_{camera or 'all'}",
+        help="On: everyone is still captured and analysed, but only people "
+             "whose feet are inside the ROI are announced. Off: the ROI also "
+             "gates capture, so people outside it are ignored entirely.")
+    if requested != enabled:
         try:
-            runtime_settings.set_chromecast_volume(volume_percent / 100)
+            runtime_settings.set_announce_roi_only(requested, camera)
+        except OSError as exc:
+            st.error(f"Could not save the ROI switch: {exc}")
+        else:
+            st.rerun()
+    return enabled
+
+
+def _volume_slider(camera: Optional[str]) -> int:
+    """Render the announcement volume slider for one scope."""
+    default_volume = Config.BROADCAST_VOLUME
+    current = runtime_settings.chromecast_volume(default_volume, camera)
+    percent = st.slider(
+        "Chromecast announcement volume" + _scope_suffix(camera),
+        min_value=0, max_value=100,
+        value=round(current * 100), step=5,
+        key=f"volume_{camera or 'all'}",
+        help="Set on the Google Home/Cast device before each announcement. "
+             f"Falls back to BROADCAST_VOLUME ({round(default_volume * 100)}%).")
+    if percent != round(current * 100):
+        try:
+            runtime_settings.set_chromecast_volume(percent / 100, camera)
         except (OSError, ValueError) as exc:
             st.error(f"Could not save the volume: {exc}")
         else:
             st.rerun()
+    return percent
 
+
+def _template_error(template: str) -> Optional[str]:
+    """Return a message when a template uses unsupported placeholders."""
+    import string
+
+    allowed = {"desc", "announcement", "camera"}
+    try:
+        fields = [field for _literal, field, _spec, _conv
+                  in string.Formatter().parse(template) if field]
+    except ValueError as exc:
+        return f"Invalid template: {exc}"
+    unknown = sorted({field.split(".")[0].split("[")[0] for field in fields}
+                     - allowed)
+    if unknown:
+        names = ", ".join("{" + name + "}" for name in unknown)
+        return f"Unknown placeholder(s): {names}"
+    return None
+
+
+def _template_editor(camera: Optional[str]) -> str:
+    """Render the announcement-template form for one scope."""
+    fallback = Config.message_template()
+    effective = runtime_settings.message_template(fallback, camera)
+    with st.form(f"template_form_{camera or 'all'}"):
+        text = st.text_input(
+            "Announcement template" + _scope_suffix(camera),
+            value=effective,
+            help="Placeholders: {desc} and {announcement} hold the detected "
+                 "person's text; {camera} is the camera name.")
+        save_col, reset_col, _spacer = st.columns([1, 1, 3])
+        save = save_col.form_submit_button("Save template")
+        reset = reset_col.form_submit_button("Reset to default")
+    if save:
+        error = _template_error(text)
+        if error:
+            st.error(error)
+        else:
+            try:
+                runtime_settings.set_message_template(text, camera)
+            except OSError as exc:
+                st.error(f"Could not save the template: {exc}")
+            else:
+                st.rerun()
+    if reset:
+        try:
+            runtime_settings.set_message_template("", camera)
+        except OSError as exc:
+            st.error(f"Could not reset the template: {exc}")
+        else:
+            st.rerun()
+    st.caption(f"Effective: `{effective}`")
+    return effective
+
+
+def _roi_line_value(spec: str) -> float:
+    """Recover the property-line fraction from a rectangle ROI, else 0.57."""
+    from src.person_gate import parse_roi
+
+    try:
+        points = parse_roi(spec)
+    except ValueError:
+        return 0.57
+    if len(points) == 4:
+        xs = {round(point[0], 2) for point in points}
+        ys = {round(point[1], 2) for point in points}
+        if len(xs) == 2 and len(ys) == 2:
+            return min(point[1] for point in points)
+    return 0.57
+
+
+def _capture_snapshot(url: str) -> Optional[bytes]:
+    """Grab one JPEG from the detection stream for ROI editing."""
+    import cv2
+
+    from src.stream_reader import open_rtsp_capture
+
+    capture = None
+    try:
+        capture = open_rtsp_capture(url, Config.RTSP_TIMEOUT)
+        ok, frame = capture.read()
+    except (cv2.error, OSError) as exc:
+        st.error(f"Snapshot failed: {exc}")
+        return None
+    finally:
+        if capture is not None:
+            capture.release()
+    if not ok or frame is None:
+        return None
+    ok, buffer = cv2.imencode(".jpg", frame)
+    return buffer.tobytes() if ok else None
+
+
+def _overlay_polygon(jpeg_bytes: bytes, roi) -> bytes:
+    """Draw the ROI polygon on a copy of the snapshot."""
+    import cv2
+    import numpy as np
+
+    frame = cv2.imdecode(
+        np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None or len(roi) < 3:
+        return jpeg_bytes
+    height, width = frame.shape[:2]
+    points = np.array(
+        [[int(x * width), int(y * height)] for x, y in roi], dtype=np.int32)
+    shaded = frame.copy()
+    cv2.fillPoly(shaded, [points], (40, 30, 200))
+    frame = cv2.addWeighted(shaded, 0.25, frame, 0.75, 0)
+    cv2.polylines(frame, [points], isClosed=True, color=(40, 30, 200),
+                  thickness=3)
+    ok, buffer = cv2.imencode(".jpg", frame)
+    return buffer.tobytes() if ok else jpeg_bytes
+
+
+def _roi_editor(camera) -> None:
+    """Per-camera property-line editor with a live snapshot preview."""
+    from src.person_gate import parse_roi
+
+    section_header("Detection ROI", "PER CAMERA")
+    st.caption("The gate tests the bottom-centre of each box (the feet). The "
+               "ROI decides which people count, or in announce-only mode only "
+               "who gets announced.")
+    override = runtime_settings.roi(camera.name)
+    effective_spec = override or Config.YOLO_ROI
+    source = "camera override" if override else "YOLO_ROI / whole frame"
+    st.code(effective_spec or "(whole frame)", language="text")
+    st.caption(f"Effective ROI source: {source}")
+
+    line = st.slider(
+        f"Property line for {camera.name}", min_value=0.0, max_value=1.0,
+        value=_roi_line_value(effective_spec), step=0.01,
+        key=f"roi_line_{camera.name}",
+        help="Everything below this fraction of the frame height is inside "
+             "the ROI.")
+    spec = f"0.0,{line:.2f};1.0,{line:.2f};1.0,1.0;0.0,1.0"
+
+    snapshot_key = f"roi_snapshot_{camera.name}"
+    snap_col, clear_col, _spacer = st.columns([1, 1, 3])
+    if snap_col.button("Load snapshot", key=f"roi_snapshot_btn_{camera.name}"):
+        with st.spinner("Capturing from the detection stream..."):
+            snapshot = _capture_snapshot(camera.url)
+        if snapshot is None:
+            st.error("Could not read a frame from this camera.")
+        else:
+            st.session_state[snapshot_key] = snapshot
+    if clear_col.button("Clear ROI override",
+                        key=f"roi_clear_{camera.name}"):
+        try:
+            runtime_settings.clear_camera_roi(camera.name)
+        except OSError as exc:
+            st.error(f"Could not clear the ROI: {exc}")
+        else:
+            st.rerun()
+
+    snapshot = st.session_state.get(snapshot_key)
+    if snapshot:
+        st.image(_overlay_polygon(snapshot, parse_roi(spec)),
+                 caption=f"{camera.name}: ROI preview (line at {line:.0%})",
+                 use_container_width=True)
+    else:
+        st.caption("Load a snapshot to preview the ROI on a live frame.")
+
+    if st.button(f"Save ROI for {camera.name}",
+                 key=f"roi_save_{camera.name}"):
+        try:
+            runtime_settings.set_camera_roi(camera.name, spec)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not save the ROI: {exc}")
+        else:
+            st.success(f"ROI saved for {camera.name}.")
+            st.rerun()
+
+
+def _camera_scope(camera) -> None:
+    """Announcement controls and ROI editor for one camera."""
+    section_header(f"{camera.name}", "PER CAMERA")
+    enabled = _notifications_toggle(camera.name)
+    motion_enabled = _motion_toggle(camera.name)
+    announce_only = _announce_only_toggle(camera.name)
+    volume = _volume_slider(camera.name)
+    _template_editor(camera.name)
+    if st.button(f"Clear all overrides for {camera.name}",
+                 key=f"clear_camera_{camera.name}"):
+        try:
+            runtime_settings.clear_camera(camera.name)
+        except OSError as exc:
+            st.error(f"Could not clear the overrides: {exc}")
+        else:
+            st.rerun()
     st.caption(
         f"Target: `{Config.NOTIFICATION_TARGET}` · "
-        + ("announcements are enabled." if enabled else "announcements are muted."))
+        + ("announcements enabled" if enabled else "muted")
+        + (" · direction announced" if motion_enabled else "")
+        + (" · announce-only ROI" if announce_only else "")
+        + f" · volume {volume}%")
+    _roi_editor(camera)
+
+
+def _global_scope() -> None:
+    """Defaults that apply to every camera without an override."""
+    section_header("Defaults for every camera", "GLOBAL")
+    st.caption("Each camera tab can override any of these values.")
+    enabled = _notifications_toggle(None)
+    motion_enabled = _motion_toggle(None)
+    announce_only = _announce_only_toggle(None)
+    volume = _volume_slider(None)
+    _template_editor(None)
     st.caption(
-        "Direction of movement is "
-        + ("announced after a short frame burst."
-           if motion_enabled else "not announced."))
-    st.caption(
-        f"Volume {volume_percent}% overrides BROADCAST_VOLUME "
-        f"({round(default_volume * 100)}%) for announcements.")
+        f"Target: `{Config.NOTIFICATION_TARGET}` · "
+        + ("announcements enabled" if enabled else "muted")
+        + (" · direction announced" if motion_enabled else "")
+        + (" · announce-only ROI" if announce_only else "")
+        + f" · volume {volume}%")
+
+
+def settings() -> None:
+    """Live per-camera announcement controls, masked configuration, and notes."""
+    apply_theme()
+    page_header(
+        "Settings",
+        "CONFIG / LIVE SWITCH",
+        "Announcement switches, volume, templates, and the ROI are per camera "
+        "and apply immediately; other values come from .env and apply after a "
+        "worker restart.",
+    )
+
+    try:
+        cameras = Config.camera_sources()
+    except ValueError as exc:
+        cameras = []
+        st.error(f"Camera configuration invalid: {exc}")
+
+    labels = ["All cameras"] + [camera.name for camera in cameras]
+    tabs = st.tabs(labels)
+    with tabs[0]:
+        _global_scope()
+    for camera, tab in zip(cameras, tabs[1:], strict=False):
+        with tab:
+            _camera_scope(camera)
 
     section_header("Effective configuration", "READ ONLY")
     st.dataframe(data.config_rows(), hide_index=True,

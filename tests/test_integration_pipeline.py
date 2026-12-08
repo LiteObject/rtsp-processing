@@ -48,7 +48,7 @@ class FakeProvider:
     def __init__(self):
         self.calls = []
 
-    async def send_notification_async(self, message):
+    async def send_notification_async(self, message, volume=None):
         self.calls.append(message)
         return True
 

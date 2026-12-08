@@ -37,9 +37,11 @@ class RecordingDispatcher:
 
     def __init__(self, *args, **kwargs):
         self.messages = []
+        self.volumes = []
 
-    async def notify(self, message, target=None):
+    async def notify(self, message, target=None, volume=None):
         self.messages.append((message, target))
+        self.volumes.append(volume)
         return True
 
     def cleanup(self):
@@ -287,7 +289,7 @@ async def test_slow_notification_does_not_hold_the_frame_task(service, monkeypat
         def __init__(self):
             self.messages = []
 
-        async def notify(self, message, target=None):
+        async def notify(self, message, target=None, volume=None):
             self.messages.append(message)
             await asyncio.sleep(1.0)
             return True
@@ -530,7 +532,8 @@ async def test_motion_switch_off_skips_the_burst(configured, monkeypatch):
         frame_source=lambda: (np.zeros((100, 100, 3), dtype=np.uint8), 2),
     )
     monkeypatch.setattr(
-        services.runtime_settings, "motion_detection_enabled", lambda: False)
+        services.runtime_settings, "motion_detection_enabled",
+        lambda camera=None: False)
 
     async def person(*args, **kwargs):
         return {"person_present": True, "status": "person",
@@ -545,6 +548,113 @@ async def test_motion_switch_off_skips_the_burst(configured, monkeypatch):
     assert len(calls) == 1
     assert dispatcher.messages[-1][0] == (
         "Person detected: Someone is at the steps.")
+
+
+@pytest.mark.anyio
+async def test_mute_switch_is_per_camera(configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    runtime_settings = services.runtime_settings
+    runtime_settings.set_notifications_enabled(False, "front")
+
+    front = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="front")
+    back = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="back")
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is at the steps."}
+
+    for processing in (front, back):
+        monkeypatch.setattr(
+            processing, "_detector", lambda *a, **k: [(10, 10, 30, 50)])
+        monkeypatch.setattr(processing, "_analyzer", person)
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    assert await front.process_frame_async(frame) is True
+    assert await back.process_frame_async(frame) is True
+    await front.drain_notifications()
+    await back.drain_notifications()
+
+    assert front.dispatcher.messages == []
+    assert back.dispatcher.messages[-1][0] == (
+        "Person detected: Someone is at the steps.")
+
+
+@pytest.mark.anyio
+async def test_template_and_volume_are_per_camera(configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    runtime_settings = services.runtime_settings
+    runtime_settings.set_message_template("Front cam: {desc}", "front")
+    runtime_settings.set_chromecast_volume(0.25, "front")
+
+    front = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="front")
+    back = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="back")
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is at the steps."}
+
+    for processing in (front, back):
+        monkeypatch.setattr(
+            processing, "_detector", lambda *a, **k: [(10, 10, 30, 50)])
+        monkeypatch.setattr(processing, "_analyzer", person)
+
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    assert await front.process_frame_async(frame) is True
+    assert await back.process_frame_async(frame) is True
+    await front.drain_notifications()
+    await back.drain_notifications()
+
+    assert front.dispatcher.messages[-1][0] == (
+        "Front cam: Someone is at the steps.")
+    assert front.dispatcher.volumes[-1] == 0.25
+    assert back.dispatcher.messages[-1][0] == (
+        "Person detected: Someone is at the steps.")
+    assert back.dispatcher.volumes[-1] == 0.5  # BROADCAST_VOLUME in the fixture
+
+
+@pytest.mark.anyio
+async def test_dashboard_roi_edit_applies_without_restart(
+        configured, monkeypatch):
+    recorder = RecordingBroadcaster()
+    dispatcher = RecordingDispatcher()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=dispatcher, event_sink=recorder, camera="front")
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 10, 30, 40)])
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "Someone is on the sidewalk."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    # No ROI yet: the first capture announces normally.
+    assert await processing.process_frame_async(frame) is True
+    await processing.drain_notifications()
+    assert dispatcher.messages
+
+    runtime_settings = services.runtime_settings
+    runtime_settings.set_camera_roi(
+        "front", "0.0,0.7;1.0,0.7;1.0,1.0;0.0,1.0")
+    runtime_settings.set_announce_roi_only(True, "front")
+
+    # Live policy edit: capture + analysis continue, the announcement stops.
+    dispatcher.messages.clear()
+    assert await processing.process_frame_async(frame) is True
+    await processing.drain_notifications()
+    assert dispatcher.messages == []
+    assert _events_of(recorder, "detection", "person_outside_roi")
+
+    # Turning announce-only off makes the ROI gate the pipeline again.
+    runtime_settings.set_announce_roi_only(False, "front")
+    assert await processing.process_frame_async(frame) is False
+    assert _events_of(recorder, "detection", "no_person")[-1]["reason"] == (
+        "outside_roi")
 
 
 def test_motion_sentence_survives_the_tts_limit():

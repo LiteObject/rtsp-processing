@@ -28,7 +28,8 @@ class FakeProvider:
         self.error = error
         self.calls = []
 
-    async def send_notification_async(self, message: str) -> bool:
+    async def send_notification_async(self, message: str,
+                                      volume=None) -> bool:
         self.calls.append(message)
         if self.delay:
             await asyncio.sleep(self.delay)

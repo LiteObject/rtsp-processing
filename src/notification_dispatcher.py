@@ -45,19 +45,22 @@ class NotificationProvider(ABC):
     """Abstract base class for notification providers."""
 
     @abstractmethod
-    async def send_notification_async(self, message: str) -> bool:
+    async def send_notification_async(
+            self, message: str, volume: Optional[float] = None) -> bool:
         """Send a notification without blocking the event loop.
 
         Args:
             message (str): The message to send.
+            volume (float, optional): Per-announcement volume override.
         Returns:
             bool: True if the notification was sent successfully, False otherwise.
         """
         raise NotImplementedError
 
-    def send_notification(self, message: str) -> bool:
+    def send_notification(self, message: str,
+                          volume: Optional[float] = None) -> bool:
         """Blocking adapter for scripts that do not run an event loop."""
-        return asyncio.run(self.send_notification_async(message))
+        return asyncio.run(self.send_notification_async(message, volume))
 
 
 class LocalSpeakerProvider(NotificationProvider):
@@ -68,11 +71,13 @@ class LocalSpeakerProvider(NotificationProvider):
         self.tts_service = tts_service or TTSService()
         logging.info("Initialized TTS service for local notifications")
 
-    async def send_notification_async(self, message: str) -> bool:
+    async def send_notification_async(
+            self, message: str, volume: Optional[float] = None) -> bool:
         """Speak the message on a worker thread so the loop keeps running."""
-        return await asyncio.to_thread(self._speak, message)
+        return await asyncio.to_thread(self._speak, message, volume)
 
-    def _speak(self, message: str) -> bool:
+    def _speak(self, message: str,
+               volume: Optional[float] = None) -> bool:
         """Generate and play speech; always removes the temporary audio file."""
         audio_file = None
         try:
@@ -80,7 +85,8 @@ class LocalSpeakerProvider(NotificationProvider):
             audio_file = self.tts_service.generate(
                 message,
                 method="pyttsx3",  # Prefer local TTS for speed
-                speed=2.0
+                speed=2.0,
+                volume=volume if volume is not None else 1.0,
             )
             if not audio_file:
                 return False
@@ -144,7 +150,14 @@ class GoogleHubProvider(NotificationProvider):
             speech_rate = Config.SPEECH_RATE
         self.speech_rate = speech_rate
 
-    async def send_notification_async(self, message: str) -> bool:
+    def _resolve_volume(self, volume: Optional[float]) -> float:
+        """Prefer the per-camera volume; fall back to the global switch."""
+        if volume is not None:
+            return float(volume)
+        return runtime_settings.chromecast_volume(self.volume)
+
+    async def send_notification_async(
+            self, message: str, volume: Optional[float] = None) -> bool:
         """Broadcast through the asynchronous Cast client."""
         from .google_broadcast import send_message_to_google_hub_async
 
@@ -152,7 +165,7 @@ class GoogleHubProvider(NotificationProvider):
             success = await send_message_to_google_hub_async(
                 message,
                 self.device_ip,
-                volume=runtime_settings.chromecast_volume(self.volume),
+                volume=self._resolve_volume(volume),
                 speech_rate=self.speech_rate,
                 friendly_name=self.friendly_name,
             )
@@ -164,14 +177,15 @@ class GoogleHubProvider(NotificationProvider):
             logging.info("Google Hub notification sent: %s", message)
         return success
 
-    def send_notification(self, message: str) -> bool:
+    def send_notification(self, message: str,
+                          volume: Optional[float] = None) -> bool:
         """Blocking adapter for scripts."""
         from .google_broadcast import send_message_to_google_hub
 
         return send_message_to_google_hub(
             message,
             self.device_ip,
-            volume=runtime_settings.chromecast_volume(self.volume),
+            volume=self._resolve_volume(volume),
             speech_rate=self.speech_rate,
             friendly_name=self.friendly_name,
         )
@@ -229,12 +243,16 @@ class NotificationDispatcher:
         self._recent: Dict[Tuple[str, str], float] = {}
         self._lock = threading.Lock()
 
-    async def notify(self, message: str, target: Optional[NotificationTarget] = None) -> bool:
+    async def notify(self, message: str,
+                     target: Optional[NotificationTarget] = None,
+                     volume: Optional[float] = None) -> bool:
         """Announce a message to the target, suppressing recent duplicates.
 
         Args:
             message (str): The message to send.
             target (NotificationTarget, optional): Defaults to ``default_target``.
+            volume (float, optional): Per-announcement volume; providers fall
+                back to the runtime/global volume when None.
         Returns:
             bool: True when every selected provider reported success.
         """
@@ -258,7 +276,7 @@ class NotificationDispatcher:
             return True
 
         results = await asyncio.gather(
-            *(provider.send_notification_async(message)
+            *(provider.send_notification_async(message, volume)
               for provider in providers),
             return_exceptions=True,
         )
@@ -275,13 +293,15 @@ class NotificationDispatcher:
                 overall_success = False
         return overall_success
 
-    def dispatch(self, message: str, target: Optional[NotificationTarget] = None) -> bool:
+    def dispatch(self, message: str,
+                 target: Optional[NotificationTarget] = None,
+                 volume: Optional[float] = None) -> bool:
         """Blocking adapter for scripts.
 
         Async callers must ``await notify(...)``; blocking a running loop is not
         supported and returns False.
         """
-        coroutine = self.notify(message, target)
+        coroutine = self.notify(message, target, volume=volume)
         try:
             asyncio.get_running_loop()
         except RuntimeError:

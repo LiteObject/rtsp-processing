@@ -233,7 +233,8 @@ inside the polygon is announced as "at the door", and feet moving toward the
 polygon read as "approaching the door". The burst adds up to
 `(MOTION_BURST_FRAMES - 1) * MOTION_BURST_INTERVAL` seconds before the
 notification and no API tokens, because it reuses YOLO. Settings → **Announce
-direction of movement** turns the burst on or off while the worker runs.
+direction of movement** turns the burst on or off while the worker runs,
+globally or per camera.
 
 To trigger the gate (and therefore the burst) only once someone steps onto the
 property, set `YOLO_ROI` to the walkway/driveway area below the property line —
@@ -250,6 +251,13 @@ analysis for everyone while only announcing people inside the ROI. Confirmed
 people outside it still appear in Detections as **Outside ROI** (image kept,
 one vision call per track per cooldown), and the motion burst is skipped for
 them because no announcement will follow.
+
+Everything above is also editable per camera in the dashboard: Settings →
+camera tab → **Detection ROI** draws a property line on a live snapshot from
+that camera's detection stream and saves it to `runtime_settings.json`
+(`cameras.<name>.roi`), with **Announce only inside ROI** beside it. Saved
+values override `YOLO_ROI` / `YOLO_ROI_ANNOUNCE_ONLY` without a worker restart;
+**Clear ROI override** falls back to the `.env` values.
 
 ### Config Class
 All settings are centralized in `src/config.py` with validation and defaults.
@@ -379,13 +387,19 @@ python -m src.notification_dispatcher --test
 ```
 This sends a demo announcement and, with `--test`, a test message to every configured provider.
 
-#### Muting, volume, and direction
-Settings → **Enable person-detection announcements** mutes every target instantly,
-**Announce direction of movement** toggles the burst motion analysis, and
-**Chromecast announcement volume** (0–100%) sets the Google Home/Cast device
-level before each announcement, overriding `BROADCAST_VOLUME`.
-All three are stored in `runtime_settings.json` (`RUNTIME_SETTINGS_PATH` moves it),
-and the worker re-reads them while it runs, so no restart is needed.
+#### Per-camera announcement controls
+Settings has an **All cameras** tab plus one tab per configured camera. Each tab
+offers **Enable person-detection announcements**, **Announce direction of
+movement**, **Announce only inside ROI**, the **Chromecast announcement volume**
+(0–100%), the **announcement template**, and the ROI editor with a live snapshot.
+The All cameras tab sets the defaults; a camera tab overrides any of them, and
+**Clear all overrides** returns that camera to the defaults.
+
+Per-camera values live under `cameras.<name>` in `runtime_settings.json`
+(`RUNTIME_SETTINGS_PATH` moves the file); missing values fall back to the global
+keys, then to `.env` (`BROADCAST_VOLUME`, `BROADCAST_MESSAGE_TEMPLATE`,
+`YOLO_ROI`, `YOLO_ROI_ANNOUNCE_ONLY`). The worker re-reads the file while it
+runs, so switches, volume, template, and ROI edits apply without a restart.
 Capture and analysis keep running while muted; the explicit test button still speaks.
 
 ### 3. Discover Google Devices
@@ -426,7 +440,7 @@ python -m streamlit run src/ui_dashboard.py
 - 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
 - 📋 **Logs** — tail with level filter and download
-- ⚙️ **Settings** — live announcement mute and direction-of-movement switches, Chromecast volume slider, masked configuration, data-handling notes, retention summary, and an explicit prune action
+- ⚙️ **Settings** — per-camera announcement switches, volume, template, and ROI editor with a live snapshot (plus an All cameras defaults tab), masked configuration, data-handling notes, retention summary, and an explicit prune action
 - 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
 - 🎨 **Theme** — Atlas-inspired tokens in `.streamlit/config.toml` (paper/ink palette, Bahnschrift/Consolas stacks, 5.6 px radii) with KPI cards, section eyebrows, a pipeline strip, and status badges from `src/dashboard/theme.py`
 
