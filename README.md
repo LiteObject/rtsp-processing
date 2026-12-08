@@ -619,11 +619,11 @@ privacy rules that apply to frames and announcements.
 
 ## Known limitations
 
-These are the current, user-visible gaps; each is tracked in `IMPROVEMENT_PLAN.md`:
+These are the current, user-visible gaps:
 
 - **CI**: the GitHub Actions workflow still runs the old command set; the ruff/mypy/coverage matrix is blocked.
 - **Cast connection reuse**: opt-in (`CAST_KEEP_CONNECTION=false` by default), so each announcement reconnects.
-- **Second-stage verification**: ambiguous frames are not re-checked by a second model (`DPS-11`).
+- **Second-stage verification**: ambiguous frames are not re-checked by a second model.
 - **Google Cast TTS**: the default speech source is the unofficial `translate.google.com/translate_tts` endpoint; use `CAST_AUDIO_SOURCE=local` to avoid it.
 - **YOLO weights**: downloaded by Ultralytics on first use; no checksum pin is configured.
 - **Dashboard auth**: `DASHBOARD_ACCESS_TOKEN` is a shared secret, not per-user accounts or SSO.

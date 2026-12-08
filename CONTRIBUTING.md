@@ -114,7 +114,6 @@ sensitive part of the system:
 ## 6. Commit conventions
 
 - Keep changes focused; update tests and docs in the same change.
-- Reference the finding ID from [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md)
-  (for example `DPS-12`) when a commit addresses a known gap.
+- Reference the related issue or ADR when a commit addresses a known gap.
 - Add an entry to [CHANGELOG.md](CHANGELOG.md) under "Unreleased" for
   user-visible changes.

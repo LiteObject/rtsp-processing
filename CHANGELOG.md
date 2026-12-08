@@ -6,7 +6,7 @@ to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] — 0.2.0
 
-This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
+This release covers Phases 0–5 of the improvement plan.
 
 ### Added
 

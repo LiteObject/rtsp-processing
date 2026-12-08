@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-29
 - **Deciders:** maintainers
-- **Related:** UIM-16, UIM-01..UIM-17 in [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md)
+- **Related:** UIM-16, UIM-01..UIM-17
 
 ## Context
 

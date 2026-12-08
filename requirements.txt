@@ -1,5 +1,5 @@
 # Direct runtime dependencies (imported by src/).
-# Keep this list aligned with actual imports; see IMPROVEMENT_PLAN.md (PKG-01).
+# Keep this list aligned with actual imports.
 
 opencv-python>=4.11,<5
 ultralytics>=8.3,<9
