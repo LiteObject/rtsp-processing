@@ -83,9 +83,11 @@ python -m mypy
 | `src/services.py` | Frame pipeline, throttling, announcements, typed events |
 | `src/stream_reader.py` | Persistent, bounded RTSP reader |
 | `src/computer_vision.py` | YOLO person boxes |
+| `src/motion.py` | Burst direction classifier (box growth + feet drift) |
 | `src/image_analysis.py` | Vision prompt, fallback chain, circuit breaker |
 | `src/llm_factory.py` | Provider registry, vision allowlist, DeepSeek client |
 | `src/notification_dispatcher.py` | Local speaker and Cast providers |
+| `src/runtime_settings.py` | Live global/per-camera switches, volume, templates, ROI overrides |
 | `src/event_broadcaster.py` | `events.json` + SQLite fan-out |
 | `src/event_store.py` | SQLite schema, queries, retention |
 | `src/dashboard/` | Streamlit theme, data helpers, pages |

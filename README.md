@@ -180,9 +180,9 @@ an existing database. Processing throughput is bounded by CPU: one YOLO pass run
 per camera per tick, so a handful of cameras per host is realistic.
 
 The dashboard filters by camera on Live events and Detections, groups the 24 h
-chart by camera, and lists each configured camera on its own line on Settings.
-Health checks report one `rtsp_stream:<name>` result per camera when more than
-one is configured.
+chart by camera, and gives each configured camera its own tab on Settings
+(alongside an All cameras defaults tab). Health checks report one
+`rtsp_stream:<name>` result per camera when more than one is configured.
 
 ### Person Gate
 YOLOv8 screens frames before the vision model runs. It is the **recall** stage:
