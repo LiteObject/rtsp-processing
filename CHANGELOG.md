@@ -16,7 +16,8 @@ This release covers Phases 0–5 of [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
   streams as images and shows per-camera status (`src/dashboard/live.py`).
   Readers start on demand, stop after two minutes without a viewer, and the
   page switch releases the camera connections immediately. Camera names and
-  streams are never written to disk.
+  streams are never written to disk. An optional `preview_url` per camera lets
+  previews use the sharper main stream while detection keeps the substream.
 - **Multiple RTSP cameras in one worker.** `CAMERAS` accepts a JSON list of
   `{"name", "url"}` cameras; `RTSP_URL` remains the single-camera fallback
   (camera `default`). Each camera gets its own reader, monotonic schedule,

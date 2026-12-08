@@ -174,8 +174,13 @@ class PreviewHub:
     def ensure(
         self, cameras: Iterable[CameraSource]
     ) -> dict[str, RTSPStreamReader]:
-        """Start or reuse a reader per camera and return the active pool."""
-        wanted = {camera.name: camera.url for camera in cameras}
+        """Start or reuse a reader per camera and return the active pool.
+
+        A camera's ``preview_url`` wins over ``url`` so the dashboard can show
+        a sharper stream than the one used for detection.
+        """
+        wanted = {camera.name: camera.preview_url or camera.url
+                  for camera in cameras}
         with self._lock:
             self._last_activity = time.monotonic()
             stale = [name for name, url in self._urls.items()
@@ -315,6 +320,7 @@ class _PreviewHandler(BaseHTTPRequestHandler):
             self.send_header("Pragma", "no-cache")
             self.end_headers()
             while self.hub.reader_for(name) is reader:
+                self.hub.note_stream_activity()
                 frame, latest = reader.wait_for_frame(sequence, timeout=2.0)
                 if latest == sequence:
                     continue

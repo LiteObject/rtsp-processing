@@ -80,6 +80,33 @@ def test_camera_url_scheme_is_reported(configured, monkeypatch):
                for error in Config.validation_errors())
 
 
+def test_camera_preview_url_is_optional_and_kept(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream2",'
+        '"preview_url":"rtsp://a/stream1"},'
+        '{"name":"back","url":"rtsp://b/stream2"}]')
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
+    sources = Config.camera_sources()
+
+    assert [(s.name, s.url, s.preview_url) for s in sources] == [
+        ("front", "rtsp://a/stream2", "rtsp://a/stream1"),
+        ("back", "rtsp://b/stream2", None),
+    ]
+    assert Config.validation_errors() == []
+
+
+def test_camera_preview_url_scheme_is_reported(configured, monkeypatch):
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://a/stream2",'
+        '"preview_url":"camera.local/stream1"}]')
+
+    assert any("CAMERAS[0].preview_url must start with" in error
+               for error in Config.validation_errors())
+
+
 def test_multi_camera_default_template_names_the_camera(configured, monkeypatch):
     monkeypatch.setattr(
         Config, "CAMERAS",

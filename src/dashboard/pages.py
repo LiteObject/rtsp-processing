@@ -16,6 +16,7 @@ import json
 import os
 import secrets
 import sqlite3
+import time
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -309,26 +310,43 @@ def overview() -> None:
 
 
 def _preview_panel(name: str, reader: Any, src: str) -> None:
-    """Render one camera's status and MJPEG image inside a fragment."""
+    """Render one camera's status and MJPEG image."""
     stats = reader.stats() if reader is not None else {}
     connected = bool(stats.get("connected"))
+    if connected:
+        state = "healthy"
+    elif not stats.get("frames_read"):
+        state = "connecting"
+    else:
+        state = "unhealthy"
     st.markdown(
         f'<p class="atlas-eyebrow">{html.escape(name)}</p>'
-        f'{badge("healthy" if connected else "unhealthy")}',
+        f'{badge(state)}',
         unsafe_allow_html=True,
     )
-    if connected:
-        st.markdown(
-            f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
-            f'src="{html.escape(src, quote=True)}">',
-            unsafe_allow_html=True,
-        )
-    else:
-        st.info("Waiting for the camera to deliver a frame…")
+    # Always embed the stream: the endpoint waits for frames, so the image
+    # starts on its own when a camera connects or reconnects.
+    st.markdown(
+        f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
+        f'src="{html.escape(src, quote=True)}">',
+        unsafe_allow_html=True,
+    )
+    state = ("Streaming; the image updates by itself."
+             if connected else
+             "Waiting for frames; the image starts when the camera responds.")
+    st.caption(f"{state} {stats.get('frames_read', 0):,} frames received.")
     if stats.get("last_error"):
         st.caption(f"Last error: {stats['last_error']}")
-    st.caption(f"{stats.get('frames_read', 0):,} frames received · "
-               f"{stats.get('reconnects', 0):,} reconnects")
+
+
+def _wait_for_frames(readers: dict[str, Any], timeout: float = 2.0) -> None:
+    """Give new readers a moment so the first status render is accurate."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if all(reader.stats().get("connected")
+               for reader in readers.values()):
+            return
+        time.sleep(0.1)
 
 
 def live() -> None:
@@ -362,23 +380,22 @@ def live() -> None:
         st.info("Preview is off. Turn the switch on to reconnect the cameras.")
         return
 
-    @st.fragment(run_every=REFRESH_SECONDS)
-    def _previews() -> None:
-        readers = preview.ensure(cameras)
-        origin = live_preview.origin_from_host(
-            live_preview.request_host(), preview.port)
-        columns = st.columns(min(2, len(cameras)), gap="medium")
-        for index, camera in enumerate(cameras):
-            with columns[index % len(columns)]:
-                _preview_panel(camera.name, readers.get(camera.name),
-                               preview.stream_url(origin, camera.name))
-
-    _previews()
+    readers = preview.ensure(cameras)
+    _wait_for_frames(readers)
+    origin = live_preview.origin_from_host(
+        live_preview.request_host(), preview.port)
+    columns = st.columns(min(2, len(cameras)), gap="medium")
+    for index, camera in enumerate(cameras):
+        with columns[index % len(columns)]:
+            _preview_panel(camera.name, readers.get(camera.name),
+                           preview.stream_url(origin, camera.name))
 
     st.caption(
-        "Previews run in the dashboard process and stop after two minutes "
-        "without a viewer. With the capture worker running, each camera "
-        "serves two connections: one for detection and one for this page.")
+        "Previews run in the dashboard process and release their connections "
+        "shortly after the page is closed. With the capture worker running, "
+        "each camera serves two connections: one for detection and one for "
+        "this page.")
+    st.button("Refresh stream status")
 
 
 def live_events() -> None:

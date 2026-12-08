@@ -127,6 +127,13 @@ def test_ensure_replaces_a_reader_when_the_url_changes(hub):
     assert first.stopped is True
 
 
+def test_ensure_prefers_the_preview_url(hub):
+    hub.ensure([CameraSource("front", "rtsp://camera/sub",
+                             preview_url="rtsp://camera/main")])
+
+    assert hub.created_readers[0].url == "rtsp://camera/main"
+
+
 def test_stream_url_carries_the_key_and_generation(hub):
     hub.ensure([CameraSource("front", "rtsp://camera/front")])
 

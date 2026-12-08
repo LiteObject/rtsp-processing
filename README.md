@@ -142,10 +142,25 @@ each camera over its own line:
 
 ```bash
 CAMERAS='[
-  {"name":"front","url":"rtsp://user:pass@192.168.1.100/stream"},
-  {"name":"back","url":"rtsp://user:pass@192.168.1.101/stream"}
+  {"name":"front","url":"rtsp://user:pass@192.168.1.100/stream2"},
+  {"name":"back","url":"rtsp://user:pass@192.168.1.101/stream2"}
 ]'
 ```
+
+Each camera may also carry an optional `preview_url`. Detection keeps using
+`url` (usually the lighter substream), while the dashboard's **Live** page
+reads `preview_url` — typically the main stream, which is sharper:
+
+```bash
+CAMERAS='[
+  {"name":"front","url":"rtsp://user:pass@192.168.1.100/stream2","preview_url":"rtsp://user:pass@192.168.1.100/stream1"},
+  {"name":"back","url":"rtsp://user:pass@192.168.1.101/stream2","preview_url":"rtsp://user:pass@192.168.1.101/stream1"}
+]'
+```
+
+The preview stream costs extra camera connections, LAN bandwidth, and decode
+CPU (a 1080p main stream is several times the substream); the Live page
+downscales it to 960 px before sending.
 
 How the multi-camera process shares work:
 
@@ -365,7 +380,7 @@ python -m streamlit run src/ui_dashboard.py
 
 **Dashboard Features:**
 - 📊 **Overview** — the three newest confirmed captures with a full-frame detail popup, confirmed persons, captures, notifications, 24 h event count, 24 h activity chart, provider strip, and 24 h token/cost telemetry
-- 🎥 **Live** — side-by-side MJPEG previews for every configured camera, read and streamed by the dashboard process itself, with per-camera status and a switch that releases the camera connections
+- 🎥 **Live** — side-by-side MJPEG previews for every configured camera (using each camera's `preview_url` when set, so previews can run the sharper main stream), with per-camera status and a switch that releases the camera connections
 - 📡 **Live events** — filter by type, search payloads, page through history, pause, select a row for a popup with the capture image, analysis telemetry, and announcement, with auto-refreshing fragments
 - 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button

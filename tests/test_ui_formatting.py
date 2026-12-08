@@ -312,3 +312,20 @@ def test_config_rows_note_the_single_camera_fallback(configured):
 
     assert camera_rows == [
         {"Setting": "CAMERAS", "Value": "not set · using RTSP_URL"}]
+
+
+def test_config_rows_list_the_preview_stream(configured, monkeypatch):
+    from src.config import Config
+
+    monkeypatch.setattr(
+        Config, "CAMERAS",
+        '[{"name":"front","url":"rtsp://user:hunter2@a/stream2",'
+        '"preview_url":"rtsp://user:hunter2@a/stream1"}]')
+
+    camera_rows = [row for row in data.config_rows()
+                   if row["Setting"].startswith("CAMERAS")]
+
+    assert [row["Setting"] for row in camera_rows] == [
+        "CAMERAS · front", "CAMERAS · front · preview"]
+    assert all("***@" in row["Value"] for row in camera_rows)
+    assert all("hunter2" not in row["Value"] for row in camera_rows)

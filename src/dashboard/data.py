@@ -105,9 +105,15 @@ def camera_rows() -> list[dict[str, str]]:
     if not Config.CAMERAS:
         return [{"Setting": "CAMERAS",
                  "Value": "not set · using RTSP_URL"}]
-    return [{"Setting": f"CAMERAS · {camera.name}",
-             "Value": mask_value("RTSP_URL", camera.url)}
-            for camera in cameras]
+    rows: list[dict[str, str]] = []
+    for camera in cameras:
+        rows.append({"Setting": f"CAMERAS · {camera.name}",
+                     "Value": mask_value("RTSP_URL", camera.url)})
+        if camera.preview_url:
+            rows.append({
+                "Setting": f"CAMERAS · {camera.name} · preview",
+                "Value": mask_value("RTSP_URL", camera.preview_url)})
+    return rows
 
 
 def config_rows() -> list[dict[str, str]]:

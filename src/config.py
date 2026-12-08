@@ -72,10 +72,15 @@ MULTI_CAMERA_MESSAGE_TEMPLATE = "Person detected at {camera}: {desc}"
 
 @dataclass(frozen=True)
 class CameraSource:
-    """One configured stream: a folder-safe name and its URL."""
+    """One configured stream: a folder-safe name and its URL.
+
+    ``preview_url`` optionally points the dashboard's Live page at a sharper
+    stream (usually the main stream) while detection keeps the lighter one.
+    """
 
     name: str
     url: str
+    preview_url: str | None = None
 
 
 def parse_camera_sources(
@@ -131,8 +136,20 @@ def parse_camera_sources(
             errors.append(
                 f"{label}.url must start with rtsp://, http://, or https://")
             continue
+        preview_url = entry.get("preview_url")
+        if preview_url is not None:
+            if not isinstance(preview_url, str) or not preview_url.strip():
+                errors.append(
+                    f"{label}.preview_url must be a non-empty string")
+                continue
+            preview_url = preview_url.strip()
+            if not preview_url.startswith(_STREAM_SCHEMES):
+                errors.append(
+                    f"{label}.preview_url must start with rtsp://, "
+                    "http://, or https://")
+                continue
         seen.add(name.casefold())
-        sources.append(CameraSource(name, url))
+        sources.append(CameraSource(name, url, preview_url))
 
     if errors:
         return [], errors
@@ -145,8 +162,9 @@ class Config:
     Loads values from environment variables and provides defaults/validation.
     """
     # RTSP Settings
-    # CAMERAS is a JSON list of {"name", "url"} objects; RTSP_URL remains the
-    # single-camera fallback when CAMERAS is unset.
+    # CAMERAS is a JSON list of {"name", "url"} objects; an optional
+    # "preview_url" feeds the dashboard's Live page while "url" keeps feeding
+    # detection. RTSP_URL remains the single-camera fallback.
     CAMERAS = _env_optional_str("CAMERAS")
     RTSP_URL = _env_optional_str("RTSP_URL")
     CAPTURE_INTERVAL = _env_int("CAPTURE_INTERVAL", 10)
