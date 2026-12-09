@@ -1,0 +1,66 @@
+# Ready-to-apply CI workflow (PKG-06/07/TST-04)
+#
+# This file is intentionally kept outside `.github/workflows/` so it does not
+# run. It is the reviewed replacement for `.github/workflows/test.yml`.
+#
+# To adopt it, a maintainer runs from the repository root:
+#
+#   Copy-Item docs/ci/quality-gates.yml .github/workflows/test.yml -Force
+#   git add .github/workflows/test.yml
+#   git commit -m "ci: add ruff, mypy, and coverage gates with a Python matrix"
+#   git push
+#
+# Why each part exists:
+#   - libgl1/libglib2.0-0: `import cv2` fails on bare Ubuntu runners without them.
+#   - pip cache: the `ultralytics` install pulls PyTorch (slow on a cold cache).
+#   - No --cov-fail-under flag: the 70% threshold lives in pyproject.toml, so
+#     `--cov=src` enforces it automatically.
+#   - requirements-dev.txt, not requirements.lock: the lock file contains
+#     Windows-only packages (pywin32, comtypes) that do not install on Linux.
+
+name: Quality gates
+
+on:
+  pull_request:
+    branches: [ main, master ]
+  push:
+    branches: [ main, master ]
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.11", "3.12", "3.13" ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install system libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: python -m ruff check src tests scripts
+
+      - name: Type check (mypy)
+        run: python -m mypy
+
+      - name: Tests with coverage
+        run: python -m pytest -q --cov=src --cov-report=term-missing
+        env:
+          PYTHONPATH: .
