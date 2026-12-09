@@ -199,18 +199,29 @@ def load_events(store: Optional[EventStore], limit: int = 100,
                         camera=camera)
 
 
+def event_detail(data: dict[str, Any]) -> str:
+    """Return the human-readable detail for an event payload, redacted.
+
+    Summary text wins; otherwise the method and the reason are joined so a
+    gate rejection reads "YOLO · outside_roi" instead of hiding the reason.
+    """
+    text = data.get("description") or data.get("message")
+    if text:
+        return redact_secrets(str(text))
+    parts = (data.get("method"), data.get("reason"), data.get("target"))
+    return redact_secrets(" · ".join(str(part) for part in parts if part))
+
+
 def _event_fields(event: dict[str, Any]) -> dict[str, str]:
     """Extract the shared presentation fields for one event."""
     data = event.get("data", {})
     status = data.get("status") or data.get("reason") or ""
-    detail = (data.get("description") or data.get("message")
-              or data.get("method") or data.get("target") or "")
     return {
         "time": format_datetime_friendly(event.get("timestamp")),
         "type": str(event.get("type", "")).replace("_", " ").title(),
         "camera": str(event.get("camera") or ""),
         "status": str(status),
-        "detail": redact_secrets(str(detail))[:160],
+        "detail": event_detail(data)[:160],
         "frame": str(event.get("frame_id") or ""),
     }
 

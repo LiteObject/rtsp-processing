@@ -53,6 +53,16 @@ def test_event_rows_include_status_and_detail():
     assert "Cooldown" in rows[1]["Status"]
 
 
+def test_gate_rejection_detail_keeps_the_reason():
+    rows = data.event_rows([
+        _event(EventType.DETECTION.value,
+               {"status": "no_person", "method": "YOLO",
+                "reason": "outside_roi"}),
+    ])
+
+    assert rows[0]["Detail"] == "YOLO · outside_roi"
+
+
 def test_event_feed_rows_keep_raw_status_and_redact():
     rows = data.event_feed_rows([
         _event(EventType.ANALYSIS_SKIPPED.value, {"reason": "cooldown"}),

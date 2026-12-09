@@ -134,6 +134,8 @@ This release covers Phases 0–5 of the improvement plan.
   `status: "muted"` instead of only a log line, so the dashboard can explain
   why a confirmed person produced no sound. Muted skips are excluded from the
   "sent" total.
+- Event tables show a gate rejection's reason (`YOLO · outside_roi`) instead of
+  only the detector name, so ROI drops are visible without opening the payload.
 
 ### Removed
 

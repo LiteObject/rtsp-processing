@@ -597,10 +597,7 @@ def _announcement_section(details: dict[str, Any]) -> None:
 
 def _payload_detail(payload: dict[str, Any]) -> str:
     """Return the human-readable part of an event payload, redacted."""
-    detail = (payload.get("description") or payload.get("message")
-              or payload.get("method") or payload.get("target")
-              or payload.get("reason") or "")
-    return data.redact_secrets(str(detail))
+    return data.event_detail(payload)
 
 
 @st.dialog("Capture details", width="large")
