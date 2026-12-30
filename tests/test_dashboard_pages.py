@@ -126,9 +126,14 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
 
         def __init__(self):
             self.stopped = False
+            self.restarted = False
 
         def ensure(self, cameras):
             return {camera.name: StubReader() for camera in cameras}
+
+        def restart(self, cameras):
+            self.restarted = True
+            return self.ensure(cameras)
 
         def stream_url(self, origin, name):
             return f"{origin}/stream/{name}?key=stub-key"
@@ -144,6 +149,7 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     at = _run_page("live", dashboard_env)
 
     assert not at.exception
+    assert hub.restarted is False
     assert at.title[0].value == "Live"
     markdown = " ".join(block.value for block in at.markdown)
     assert "cam-front" in markdown
@@ -167,6 +173,12 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     layout.set_value(3).run()
     assert not at.exception
     assert at.session_state["live_columns_per_row"] == 3
+
+    # The Refresh button restarts the preview streams (not just the text).
+    refresh = next(widget for widget in at.button if widget.label == "Refresh")
+    refresh.click().run()
+    assert not at.exception
+    assert hub.restarted is True
 
 
 def test_settings_offers_live_notification_controls(dashboard_env):

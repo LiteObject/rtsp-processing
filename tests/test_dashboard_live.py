@@ -70,8 +70,7 @@ def test_encode_frame_downscales_and_encodes_jpeg():
 
     assert jpeg is not None
     assert jpeg[:2] == b"\xff\xd8"
-    decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8),
-                           cv2.IMREAD_COLOR)
+    decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert decoded.shape[1] == 40
     assert decoded.shape[0] == 20
 
@@ -127,9 +126,24 @@ def test_ensure_replaces_a_reader_when_the_url_changes(hub):
     assert first.stopped is True
 
 
+def test_restart_replaces_readers_and_bumps_generation(hub):
+    cameras = [CameraSource("front", "rtsp://camera/front")]
+    hub.ensure(cameras)
+    first = hub.reader_for("front")
+    generation = hub.generation
+
+    restarted = hub.restart(cameras)
+
+    assert restarted["front"] is not first
+    assert first.stopped is True
+    assert hub.generation > generation
+    assert len(hub.created_readers) == 2
+
+
 def test_ensure_prefers_the_preview_url(hub):
-    hub.ensure([CameraSource("front", "rtsp://camera/sub",
-                             preview_url="rtsp://camera/main")])
+    hub.ensure(
+        [CameraSource("front", "rtsp://camera/sub", preview_url="rtsp://camera/main")]
+    )
 
     assert hub.created_readers[0].url == "rtsp://camera/main"
 
@@ -145,8 +159,11 @@ def test_stream_url_carries_the_key_and_generation(hub):
 
 def test_idle_previews_stop_themselves():
     preview = live.PreviewHub(
-        reader_factory=FakeReader, bind_host="127.0.0.1",
-        idle_seconds=0.05, reap_interval=0.01)
+        reader_factory=FakeReader,
+        bind_host="127.0.0.1",
+        idle_seconds=0.05,
+        reap_interval=0.01,
+    )
     try:
         preview.ensure([CameraSource("front", "rtsp://camera/front")])
         deadline = time.monotonic() + 2.0
@@ -191,7 +208,8 @@ def test_stream_endpoint_serves_jpeg_parts(hub):
         response = connection.getresponse()
         assert response.status == 200
         assert response.getheader("Content-Type").startswith(
-            "multipart/x-mixed-replace")
+            "multipart/x-mixed-replace"
+        )
 
         blob = b""
         deadline = time.monotonic() + 5.0

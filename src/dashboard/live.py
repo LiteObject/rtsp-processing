@@ -52,10 +52,13 @@ def encode_frame(
     if width > max_width:
         scale = max_width / float(width)
         frame = cv2.resize(
-            frame, (max_width, max(1, round(height * scale))),
-            interpolation=cv2.INTER_AREA)
+            frame,
+            (max_width, max(1, round(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
     ok, buffer = cv2.imencode(
-        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+    )
     if not ok:
         return None
     return buffer.tobytes()
@@ -66,8 +69,11 @@ def mjpeg_part(jpeg: bytes) -> bytes:
     return (
         b"--" + BOUNDARY + b"\r\n"
         b"Content-Type: image/jpeg\r\n"
-        b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
-        + jpeg + b"\r\n"
+        b"Content-Length: "
+        + str(len(jpeg)).encode("ascii")
+        + b"\r\n\r\n"
+        + jpeg
+        + b"\r\n"
     )
 
 
@@ -171,28 +177,25 @@ class PreviewHub:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def ensure(
-        self, cameras: Iterable[CameraSource]
-    ) -> dict[str, RTSPStreamReader]:
+    def ensure(self, cameras: Iterable[CameraSource]) -> dict[str, RTSPStreamReader]:
         """Start or reuse a reader per camera and return the active pool.
 
         A camera's ``preview_url`` wins over ``url`` so the dashboard can show
         a sharper stream than the one used for detection.
         """
-        wanted = {camera.name: camera.preview_url or camera.url
-                  for camera in cameras}
+        wanted = {camera.name: camera.preview_url or camera.url for camera in cameras}
         with self._lock:
             self._last_activity = time.monotonic()
-            stale = [name for name, url in self._urls.items()
-                     if wanted.get(name) != url]
+            stale = [
+                name for name, url in self._urls.items() if wanted.get(name) != url
+            ]
             for name in stale:
                 self._stop_reader_locked(name)
             for name, url in wanted.items():
                 if name in self._readers:
                     continue
                 try:
-                    reader = self._reader_factory(
-                        url, name=f"preview-{name}")
+                    reader = self._reader_factory(url, name=f"preview-{name}")
                 except ValueError as exc:
                     LOGGER.warning("Preview for %s skipped: %s", name, exc)
                     continue
@@ -207,27 +210,45 @@ class PreviewHub:
         with self._lock:
             self._shutdown_locked()
 
+    def restart(self, cameras: Iterable[CameraSource]) -> dict[str, RTSPStreamReader]:
+        """Stop every reader and start fresh ones for ``cameras``.
+
+        The endpoint itself stays up, but the generation is bumped so the
+        stream URLs change and browsers reconnect to the new readers
+        instead of holding on to the old connections.
+        """
+        with self._lock:
+            for name in list(self._readers):
+                self._stop_reader_locked(name)
+            self._generation += 1
+            self._last_activity = time.monotonic()
+        return self.ensure(cameras)
+
     def _ensure_server_locked(self) -> None:
         if self._server is not None:
             return
         server = ThreadingHTTPServer(
-            (self._bind_host, 0), partial(_PreviewHandler, hub=self))
+            (self._bind_host, 0), partial(_PreviewHandler, hub=self)
+        )
         server.daemon_threads = True
         thread = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.2},
-            name="preview-mjpeg", daemon=True)
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="preview-mjpeg",
+            daemon=True,
+        )
         thread.start()
         self._server = server
         self._server_thread = thread
         self._generation += 1
-        LOGGER.info(
-            "Live previews available on port %d", server.server_address[1])
+        LOGGER.info("Live previews available on port %d", server.server_address[1])
 
     def _ensure_reaper_locked(self) -> None:
         if self._reaper is not None and self._reaper.is_alive():
             return
         self._reaper = threading.Thread(
-            target=self._reap_loop, name="preview-reaper", daemon=True)
+            target=self._reap_loop, name="preview-reaper", daemon=True
+        )
         self._reaper.start()
 
     def _reap_loop(self) -> None:
@@ -239,8 +260,7 @@ class PreviewHub:
                 idle = time.monotonic() - self._last_activity
                 if idle <= self._idle_seconds:
                     continue
-                LOGGER.info(
-                    "Stopping live previews after %.0fs without a viewer", idle)
+                LOGGER.info("Stopping live previews after %.0fs without a viewer", idle)
                 self._shutdown_locked()
                 return
 
@@ -258,8 +278,8 @@ class PreviewHub:
         self._server_thread = None
         if server is not None:
             threading.Thread(
-                target=_close_server, args=(server,),
-                name="preview-stop", daemon=True).start()
+                target=_close_server, args=(server,), name="preview-stop", daemon=True
+            ).start()
         if thread is not None:
             LOGGER.debug("Live preview endpoint stopped")
 
@@ -288,7 +308,7 @@ class _PreviewHandler(BaseHTTPRequestHandler):
         if not parts.path.startswith(STREAM_PREFIX):
             self.send_error(404, "Not found")
             return
-        name = unquote(parts.path[len(STREAM_PREFIX):])
+        name = unquote(parts.path[len(STREAM_PREFIX) :])
         key = (parse_qs(parts.query).get("key") or [""])[0]
         if not secrets.compare_digest(key, self.hub.key):
             self.send_error(403, "Invalid preview key")
@@ -314,8 +334,8 @@ class _PreviewHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header(
                 "Content-Type",
-                "multipart/x-mixed-replace; "
-                f"boundary={BOUNDARY.decode('ascii')}")
+                "multipart/x-mixed-replace; " f"boundary={BOUNDARY.decode('ascii')}",
+            )
             self.send_header("Cache-Control", "no-store, private")
             self.send_header("Pragma", "no-cache")
             self.end_headers()
@@ -325,8 +345,7 @@ class _PreviewHandler(BaseHTTPRequestHandler):
                 if latest == sequence:
                     continue
                 sequence = latest
-                jpeg = encode_frame(
-                    frame, self.hub.max_width, self.hub.jpeg_quality)
+                jpeg = encode_frame(frame, self.hub.max_width, self.hub.jpeg_quality)
                 if jpeg is None:
                     continue
                 delay = next_frame - time.monotonic()

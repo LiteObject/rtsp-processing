@@ -50,9 +50,10 @@ This release covers Phases 0–5 of the improvement plan.
   instead of a full badge. The feeds sit in one responsive CSS grid driven
   by a compact **Live per row** choice ("1 in a row" / "2 in a row" /
   "3 in a row", remembered for the session) that steps down as the window
-  narrows; the title, that choice, and a natural-width refresh button
+  narrows; the title, that choice, and a natural-width **Refresh** button
   share a single header row that wraps instead of squeezing, and each
-  feed keeps its 16:9 shape at every width.
+  feed keeps its 16:9 shape at every width. **Refresh** restarts the
+  preview streams so the cameras reconnect.
 - **Multiple RTSP cameras in one worker.** `CAMERAS` accepts a JSON list of
   `{"name", "url"}` cameras; `RTSP_URL` remains the single-camera fallback
   (camera `default`). Each camera gets its own reader, monotonic schedule,

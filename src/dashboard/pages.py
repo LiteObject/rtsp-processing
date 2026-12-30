@@ -458,9 +458,14 @@ def live() -> None:
                 help="How many camera feeds to show side by side.",
             )
         with refresh_col:
-            st.button("Refresh stream status")
+            restart = st.button(
+                "Refresh",
+                help="Restart the preview streams and reconnect the cameras.",
+            )
 
-    readers = preview.ensure(cameras)
+    # Refresh restarts every preview reader (and bumps the stream
+    # generation so browsers reconnect); otherwise reuse the live pool.
+    readers = preview.restart(cameras) if restart else preview.ensure(cameras)
     _wait_for_frames(readers)
     origin = live_preview.origin_from_host(live_preview.request_host(), preview.port)
     # One HTML grid for every feed: the chosen column count is the desktop
