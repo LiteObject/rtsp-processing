@@ -20,6 +20,7 @@ STATUS_TONES: dict[str, tuple[str, str]] = {
     "hourly_cap": ("hourglass_top", "warn"),
     "token_budget": ("battery_alert", "warn"),
     "cooldown": ("schedule", "muted"),
+    "outside_schedule": ("schedule", "muted"),
 }
 
 _PNG: dict[str, str] = {

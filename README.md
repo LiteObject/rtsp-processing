@@ -391,7 +391,8 @@ This sends a demo announcement and, with `--test`, a test message to every confi
 Settings has an **All cameras** tab plus one tab per configured camera. Each tab
 offers **Enable person-detection announcements**, **Announce direction of
 movement**, **Announce only inside ROI**, the **Chromecast announcement volume**
-(0–100%), the **announcement template**, and the ROI editor with a live snapshot.
+(0–100%), the **announcement template**, the **broadcast schedule**, and the ROI
+editor with a live snapshot.
 The All cameras tab sets the defaults; a camera tab overrides any of them, and
 **Clear all overrides** returns that camera to the defaults.
 
@@ -399,8 +400,17 @@ Per-camera values live under `cameras.<name>` in `runtime_settings.json`
 (`RUNTIME_SETTINGS_PATH` moves the file); missing values fall back to the global
 keys, then to `.env` (`BROADCAST_VOLUME`, `BROADCAST_MESSAGE_TEMPLATE`,
 `YOLO_ROI`, `YOLO_ROI_ANNOUNCE_ONLY`). The worker re-reads the file while it
-runs, so switches, volume, template, and ROI edits apply without a restart.
-Capture and analysis keep running while muted; the explicit test button still speaks.
+runs, so switches, volume, template, schedule, and ROI edits apply without a
+restart. Capture and analysis keep running while muted or outside a schedule;
+scheduled silence is recorded as **Outside schedule** in the event feed. The
+explicit test button ignores both the mute switch and the schedule.
+
+**Broadcast only during a schedule** enables a weekly window per scope: choose
+the days plus a start and end time in the worker's local time. An end time not
+after the start crosses midnight into the next day (for example Friday 22:00 to
+06:00). With the toggle off, the scope broadcasts around the clock; a camera
+schedule replaces the All cameras schedule entirely, and **Reset schedule**
+returns to the inherited default.
 
 ### 3. Discover Google Devices
 ```sh
@@ -440,7 +450,7 @@ python -m streamlit run src/ui_dashboard.py
 - 📸 **Detections** — thumbnail gallery with a modal detail view showing the description, analysis telemetry, announcement, size, and time; full-size images
 - 🩺 **Health** — opt-in dependency checks including the DeepSeek probe, store readability, and a test announcement button
 - 📋 **Logs** — tail with level filter and download
-- ⚙️ **Settings** — per-camera announcement switches, volume, template, and ROI editor with a live snapshot (plus an All cameras defaults tab), masked configuration, data-handling notes, retention summary, and an explicit prune action
+- ⚙️ **Settings** — per-camera announcement switches, volume, template, broadcast schedule, and ROI editor with a live snapshot (plus an All cameras defaults tab), masked configuration, data-handling notes, retention summary, and an explicit prune action
 - 🔄 **Auto-refresh** — fragments poll the store every 2 seconds without a full page reload
 - 🎨 **Theme** — Atlas-inspired tokens in `.streamlit/config.toml` (paper/ink palette, Bahnschrift/Consolas stacks, 5.6 px radii) with KPI cards, section eyebrows, a pipeline strip, and status badges from `src/dashboard/theme.py`
 
@@ -452,7 +462,7 @@ python -m streamlit run src/ui_dashboard.py
 **UI notes:**
 - Metrics come from the SQLite store, so they are lifetime and 24 h totals rather than a 100-event window.
 - The dashboard opens the store read-only. If `events.db` does not exist yet, it falls back to `events.json` and shows a warning.
-- The Live page opens its own RTSP readers per camera and serves them as MJPEG from a random local port; the page only embeds the resulting images. Readers stop after two minutes without a viewer, and the **Live preview** switch releases them immediately. When the capture worker runs (`--with-ui`), each camera holds two connections: one for detection and one for the dashboard. Allow the port through the local firewall if you watch from another device.
+- The Live page opens its own RTSP readers per camera and serves them as MJPEG from a random local port; the page only embeds the resulting images. Readers stop after two minutes without a viewer (leaving the page is enough to release them). When the capture worker runs (`--with-ui`), each camera holds two connections: one for detection and one for the dashboard. Allow the port through the local firewall if you watch from another device.
 - Set `DASHBOARD_ACCESS_TOKEN` before exposing the dashboard beyond localhost; the page then requires the token before rendering.
 - Pruning from the Settings page permanently deletes old events and captures, so it is behind an explicit confirmation checkbox.
 

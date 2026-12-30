@@ -159,3 +159,143 @@ def test_chromecast_volume_ignores_invalid_values(settings_file):
 def test_chromecast_volume_rejects_out_of_range(settings_file):
     with pytest.raises(ValueError):
         runtime_settings.set_chromecast_volume(1.5)
+
+
+def test_schedule_defaults_to_always_on(settings_file):
+    schedule = runtime_settings.notification_schedule()
+
+    assert schedule == {
+        "enabled": False,
+        "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        "start": "07:00",
+        "end": "22:00",
+    }
+    assert runtime_settings.notifications_allowed_now()
+
+
+def test_schedule_round_trips_and_normalizes(settings_file):
+    runtime_settings.set_notification_schedule({
+        "enabled": True,
+        "days": ["Friday", "mon", "MON"],
+        "start": "7:05",
+        "end": "19:30",
+    })
+
+    schedule = runtime_settings.notification_schedule()
+    assert schedule == {
+        "enabled": True,
+        "days": ["mon", "fri"],
+        "start": "07:05",
+        "end": "19:30",
+    }
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "notification_schedule": schedule}
+
+
+def test_schedule_camera_override_falls_back_to_global(settings_file):
+    runtime_settings.set_notification_schedule({
+        "enabled": True, "days": ["mon", "tue"],
+        "start": "08:00", "end": "18:00",
+    })
+    runtime_settings.set_notification_schedule({
+        "enabled": True, "days": ["sat"],
+        "start": "09:00", "end": "12:00",
+    }, "front")
+
+    assert runtime_settings.notification_schedule("front")["days"] == ["sat"]
+    assert runtime_settings.notification_schedule("back")["days"] == [
+        "mon", "tue"]
+
+    runtime_settings.clear_notification_schedule("front")
+
+    assert runtime_settings.notification_schedule("front")["days"] == [
+        "mon", "tue"]
+    stored = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert "front" not in stored.get("cameras", {})
+
+
+def test_schedule_rejects_malformed_values(settings_file):
+    with pytest.raises(ValueError):
+        runtime_settings.set_notification_schedule({
+            "enabled": True, "days": ["mon"],
+            "start": "08:00", "end": "08:00",
+        })
+    with pytest.raises(ValueError):
+        runtime_settings.set_notification_schedule({
+            "enabled": True, "days": ["funday"],
+            "start": "08:00", "end": "18:00",
+        })
+    with pytest.raises(ValueError):
+        runtime_settings.set_notification_schedule({
+            "enabled": True, "days": [],
+            "start": "08:00", "end": "18:00",
+        })
+
+    assert runtime_settings.notification_schedule()["enabled"] is False
+
+
+def test_malformed_stored_schedule_falls_back_to_always_on(settings_file):
+    settings_file.write_text(json.dumps({
+        "notification_schedule": {
+            "enabled": True, "days": ["mon"], "start": "25:00", "end": "18:00",
+        },
+        "cameras": {"front": {"notification_schedule": "weekends"}},
+    }), encoding="utf-8")
+
+    assert runtime_settings.notification_schedule()["enabled"] is False
+    assert runtime_settings.notification_schedule("front")["enabled"] is False
+    assert runtime_settings.notifications_allowed_now()
+
+
+def test_schedule_window_boundaries(settings_file):
+    from datetime import datetime
+
+    runtime_settings.set_notification_schedule({
+        "enabled": True, "days": ["mon", "tue", "wed", "thu", "fri"],
+        "start": "07:00", "end": "19:00",
+    })
+
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 7, 7, 0)) is True      # Monday, start
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 7, 6, 59)) is False
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 7, 19, 0)) is False    # end is exclusive
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 12, 12, 0)) is False   # Saturday
+
+
+def test_overnight_schedule_uses_the_start_day(settings_file):
+    from datetime import datetime
+
+    runtime_settings.set_notification_schedule({
+        "enabled": True, "days": ["fri"],
+        "start": "22:00", "end": "06:00",
+    })
+
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 11, 22, 0)) is True     # Friday evening
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 12, 5, 59)) is True     # Saturday morning
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 12, 6, 0)) is False
+    assert runtime_settings.notifications_allowed_now(
+        now=datetime(2026, 12, 11, 21, 59)) is False
+
+
+def test_disabled_camera_schedule_overrides_an_enabled_global(settings_file):
+    from datetime import datetime
+
+    runtime_settings.set_notification_schedule({
+        "enabled": True, "days": ["mon"],
+        "start": "08:00", "end": "18:00",
+    })
+    runtime_settings.set_notification_schedule(
+        {"enabled": False}, "front")
+
+    monday_noon = datetime(2026, 12, 7, 12, 0)
+    assert runtime_settings.notification_schedule("front")["enabled"] is False
+    assert runtime_settings.notifications_allowed_now("front", monday_noon) is True
+    assert runtime_settings.notifications_allowed_now("back", monday_noon) is True
+    assert runtime_settings.notifications_allowed_now(
+        "back", datetime(2026, 12, 9, 12, 0)) is False

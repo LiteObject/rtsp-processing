@@ -33,6 +33,7 @@ STATUS_STYLES = {
     "hourly_cap": ("warn", "Hourly cap"),
     "token_budget": ("warn", "Token budget"),
     "cooldown": ("muted", "Cooldown"),
+    "outside_schedule": ("muted", "Outside schedule"),
 }
 
 STATUS_ICONS = {
@@ -121,6 +122,25 @@ _CSS = """
     font-variant-numeric: tabular-nums;
   }
   .atlas-kpi-meta { margin-top: auto; font: 11px/1.5 var(--atlas-mono); color: var(--atlas-muted); }
+
+  /* Informational note card: same surface as the KPI cards, with clear
+     separation from whatever sits above it. */
+  .atlas-info-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    margin-top: 1.25rem;
+    padding: 0.8rem 1rem;
+    background: var(--atlas-card);
+    border: 1px solid var(--atlas-line);
+    border-left: 3px solid var(--atlas-gold);
+    border-radius: 5px;
+    color: var(--atlas-muted);
+    font-size: 0.85rem;
+    line-height: 1.55;
+  }
+  .atlas-info-card .atlas-icon { color: var(--atlas-ink); flex: 0 0 auto; margin-top: 0.1rem; }
+  .atlas-info-card p { margin: 0; }
 
   .atlas-pipe { display: flex; align-items: stretch; margin: 0.35rem 0 0.1rem; }
   .atlas-stage {
@@ -236,15 +256,82 @@ _CSS = """
   [class*="st-key-capture-tile-"] [data-testid="stImage"] { cursor: zoom-in; }
   [class*="st-key-capture-tile-"] [data-testid="stElementToolbar"] { display: none; }
 
-  /* Live page: MJPEG previews use the capture-card frame. */
+  /* Live page: one responsive grid for every feed. The data-columns
+     attribute carries the user's desktop choice; the media queries below
+     collapse it as the window narrows so a feed never gets squeezed below
+     a readable width. Streamlit columns cannot wrap, hence plain CSS. */
+  .atlas-live-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .atlas-live-grid[data-columns="1"] { grid-template-columns: minmax(0, 1fr); }
+  .atlas-live-grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* Live page header (keyed container): the "N in a row" radio sits right
+     beside the "Live" title (its own label is collapsed), so the title
+     and radio columns keep a fixed content-sized basis instead of growing
+     equally; only the refresh column flexes, pushing its natural-width
+     button to the right edge. The row wraps onto a second line on narrow
+     windows instead of squeezing — Streamlit columns never wrap alone.
+     The columns are grandchildren of the keyed vertical block (the
+     horizontal block sits between), hence descendant selectors. */
+  [class*="st-key-live-header"] [data-testid="stHorizontalBlock"] {
+    flex-wrap: wrap;
+    row-gap: 0.75rem;
+  }
+  [class*="st-key-live-header"] [data-testid="stColumn"] {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  /* Cap the title and radio columns at their content: their inner blocks
+     are full-width, so `flex-basis: auto` alone still lets them grow. */
+  [class*="st-key-live-header"] [data-testid="stColumn"]:first-child {
+    max-width: 8rem;
+  }
+  [class*="st-key-live-header"] [data-testid="stColumn"]:nth-child(2) {
+    max-width: 26rem;
+  }
+  [class*="st-key-live-header"] [data-testid="stColumn"]:last-child {
+    flex: 1 1 11rem;
+  }
+  [class*="st-key-live-header"] [data-testid="stColumn"]:last-child [data-testid="stButton"] {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .atlas-live-cell { margin: 0; min-width: 0; }
+  /* MJPEG previews keep the camera's 16:9 shape at every width instead of
+     stretching to a fixed minimum height. */
   .rtsp-preview {
     display: block;
     width: 100%;
-    min-height: 160px;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
     border: 1px solid var(--atlas-line);
     border-radius: 5px;
     background: #0d1b22;
   }
+  /* Live page: name, status icon, and frame count share one small caption
+     line above the feed, outside the image, so the camera's own timestamp
+     overlay stays readable. */
+  .atlas-live-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 0.4rem;
+    margin: 0 0 0.3rem;
+    color: var(--atlas-ink);
+    font: 11px/1.5 var(--atlas-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .atlas-live-head .atlas-live-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .atlas-live-head .atlas-icon { font-size: 0.95rem; flex: 0 0 auto; }
+  .atlas-live-head .is-ok { color: var(--atlas-ok); }
+  .atlas-live-head .is-warn { color: var(--atlas-warn); }
+  .atlas-live-head .is-error { color: var(--atlas-coral); }
+  .atlas-live-head .is-info { color: var(--atlas-ink); }
+  .atlas-live-head .is-muted { color: var(--atlas-muted); }
+  .atlas-live-head .atlas-live-meta { color: var(--atlas-muted); white-space: nowrap; }
 
   .atlas-table-wrap { overflow-x: auto; }
   .atlas-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; }
@@ -320,7 +407,13 @@ _CSS = """
   .rtsp-muted { background: #eef1f0; color: #4a5f66; border-color: #d6dedd; }
   .rtsp-note { color: var(--atlas-muted); font-size: 0.85rem; }
 
+  /* Live grid breakpoints: the user's column choice is the wide-screen
+     layout; narrower windows step down so feeds stay readable. */
+  @media (max-width: 1100px) {
+    .atlas-live-grid[data-columns="3"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (max-width: 760px) {
+    .atlas-live-grid { grid-template-columns: minmax(0, 1fr); }
     .atlas-pipe { flex-direction: column; }
     .atlas-link {
       flex: 0 0 14px;
@@ -347,8 +440,7 @@ def apply_theme() -> None:
 
 def badge(status: str) -> str:
     """Return HTML for a status badge; never color-only."""
-    css, label = STATUS_STYLES.get(
-        status, ("muted", status.replace("_", " ").title()))
+    css, label = STATUS_STYLES.get(status, ("muted", status.replace("_", " ").title()))
     icon = STATUS_ICONS.get(status, "info")
     return (
         f'<span class="rtsp-badge rtsp-{css}">'
@@ -359,15 +451,30 @@ def badge(status: str) -> str:
 
 def status_label(status: str) -> str:
     """Return a plain text label for a status (used in dataframe cells)."""
-    _css, label = STATUS_STYLES.get(
-        status, ("muted", status.replace("_", " ").title()))
+    _css, label = STATUS_STYLES.get(status, ("muted", status.replace("_", " ").title()))
     return label
+
+
+def status_icon(status: str) -> str:
+    """Return a compact icon-only status indicator; never color-only.
+
+    The full label stays available to assistive technology and as a tooltip,
+    so dense layouts can show the icon next to a name without losing meaning.
+    """
+    css, label = STATUS_STYLES.get(status, ("muted", status.replace("_", " ").title()))
+    icon = STATUS_ICONS.get(status, "info")
+    return (
+        f'<span class="atlas-icon is-{css}" role="img" '
+        f'aria-label="{html.escape(label)}" title="{html.escape(label)}">'
+        f'<span aria-hidden="true">{icon}</span></span>'
+    )
 
 
 def page_header(title: str, eyebrow: str, description: str | None = None) -> None:
     """Render the Atlas page heading: monospace eyebrow, title, thin rule."""
-    st.markdown(f'<p class="atlas-eyebrow">{html.escape(eyebrow)}</p>',
-                unsafe_allow_html=True)
+    st.markdown(
+        f'<p class="atlas-eyebrow">{html.escape(eyebrow)}</p>', unsafe_allow_html=True
+    )
     st.title(title)
     if description:
         st.caption(description)
@@ -379,7 +486,8 @@ def section_header(title: str, eyebrow: str | None = None) -> None:
     if eyebrow:
         st.markdown(
             f'<p class="atlas-eyebrow atlas-eyebrow--section">{html.escape(eyebrow)}</p>',
-            unsafe_allow_html=True)
+            unsafe_allow_html=True,
+        )
     st.subheader(title)
 
 
@@ -393,7 +501,7 @@ def kpi_row(items: Sequence[tuple[str, str, str]]) -> None:
                 f'<span class="atlas-kpi-label">{html.escape(label)}</span>'
                 f'<span class="atlas-kpi-value">{html.escape(value)}</span>'
                 f'<span class="atlas-kpi-meta">{html.escape(meta)}</span>'
-                '</div>',
+                "</div>",
                 unsafe_allow_html=True,
             )
 
@@ -414,10 +522,12 @@ def pipeline_strip(stages: Sequence[Mapping[str, str]]) -> None:
             f'<span class="atlas-stage-no">{html.escape(stage.get("index", ""))}</span>'
             f'<span class="atlas-stage-name">{html.escape(stage["name"])}</span>'
             f'<span class="atlas-stage-note">{html.escape(stage.get("note", ""))}</span>'
-            '</div>'
+            "</div>"
         )
-    st.markdown(f'<div class="atlas-pipe" role="list">{"".join(parts)}</div>',
-                unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="atlas-pipe" role="list">{"".join(parts)}</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def facts(items: Sequence[tuple[str, str]]) -> None:
@@ -441,7 +551,8 @@ def event_table(rows: Sequence[Mapping[str, str]]) -> None:
         status = row.get("status", "")
         if status:
             tone, label = STATUS_STYLES.get(
-                status, ("muted", status.replace("_", " ").title()))
+                status, ("muted", status.replace("_", " ").title())
+            )
             icon = STATUS_ICONS.get(status, "info")
             status_cell = (
                 f'<span class="atlas-status is-{tone}">'
@@ -471,4 +582,3 @@ def event_table(rows: Sequence[Mapping[str, str]]) -> None:
         f"<tbody>{''.join(body)}</tbody></table></div>"
     )
     st.markdown(table, unsafe_allow_html=True)
-

@@ -27,27 +27,51 @@ def dashboard_env(tmp_path, monkeypatch):
     store_path = tmp_path / "events.db"
     store = EventStore(str(store_path)).initialize()
     try:
-        store.append({"timestamp": datetime.now().isoformat(),
-                      "type": "analysis",
-                      "data": {"status": "completed", "provider": "deepseek",
-                               "model": "deepseek-flash", "latency_ms": 800.0,
-                               "input_tokens": 300, "output_tokens": 20,
-                               "description": "A person at the door."}})
-        store.append({"timestamp": datetime.now().isoformat(),
-                      "type": "detection",
-                      "data": {"status": "person_confirmed",
-                               "description": "A person at the door."}})
-        store.append({"timestamp": datetime.now().isoformat(),
-                      "type": "notification",
-                      "data": {"success": True, "message": "Person detected.",
-                               "target": "local_speaker", "path": capture}})
+        store.append(
+            {
+                "timestamp": datetime.now().isoformat(),
+                "type": "analysis",
+                "data": {
+                    "status": "completed",
+                    "provider": "deepseek",
+                    "model": "deepseek-flash",
+                    "latency_ms": 800.0,
+                    "input_tokens": 300,
+                    "output_tokens": 20,
+                    "description": "A person at the door.",
+                },
+            }
+        )
+        store.append(
+            {
+                "timestamp": datetime.now().isoformat(),
+                "type": "detection",
+                "data": {
+                    "status": "person_confirmed",
+                    "description": "A person at the door.",
+                },
+            }
+        )
+        store.append(
+            {
+                "timestamp": datetime.now().isoformat(),
+                "type": "notification",
+                "data": {
+                    "success": True,
+                    "message": "Person detected.",
+                    "target": "local_speaker",
+                    "path": capture,
+                },
+            }
+        )
     finally:
         store.close()
 
     monkeypatch.setattr(Config, "EVENT_STORE_PATH", str(store_path))
     monkeypatch.setattr(Config, "IMAGES_DIR", str(images))
-    monkeypatch.setattr(Config, "RUNTIME_SETTINGS_PATH",
-                        str(tmp_path / "runtime_settings.json"))
+    monkeypatch.setattr(
+        Config, "RUNTIME_SETTINGS_PATH", str(tmp_path / "runtime_settings.json")
+    )
     monkeypatch.setattr(Config, "DASHBOARD_ACCESS_TOKEN", None)
     monkeypatch.setattr(Config, "EVENTS_RETENTION_DAYS", 30)
     monkeypatch.setattr(Config, "EVENTS_MAX_ROWS", 10_000)
@@ -58,15 +82,16 @@ def _run_page(name: str, directory) -> AppTest:
     """Execute one page function in a fresh Streamlit script run."""
     script = directory / "page_entry.py"
     script.write_text(
-        f"from src.dashboard import pages\npages.{name}()\n", encoding="utf-8")
+        f"from src.dashboard import pages\npages.{name}()\n", encoding="utf-8"
+    )
     app = AppTest.from_file(str(script), default_timeout=30)
     app.run()
     return app
 
 
 @pytest.mark.parametrize(
-    "page",
-    ["overview", "live_events", "detections", "health", "logs", "settings"])
+    "page", ["overview", "live_events", "detections", "health", "logs", "settings"]
+)
 def test_dashboard_page_renders_without_exception(page, dashboard_env):
     at = _run_page(page, dashboard_env)
 
@@ -75,15 +100,26 @@ def test_dashboard_page_renders_without_exception(page, dashboard_env):
 
 
 def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
-    monkeypatch.setattr(Config, "CAMERAS", json.dumps([
-        {"name": "cam-front", "url": "rtsp://cameras/front"},
-        {"name": "cam-back", "url": "rtsp://cameras/back"},
-    ]))
+    monkeypatch.setattr(
+        Config,
+        "CAMERAS",
+        json.dumps(
+            [
+                {"name": "cam-front", "url": "rtsp://cameras/front"},
+                {"name": "cam-back", "url": "rtsp://cameras/back"},
+            ]
+        ),
+    )
 
     class StubReader:
         def stats(self):
-            return {"frames_read": 12, "reconnects": 0, "sequence": 3,
-                    "connected": True, "last_error": None}
+            return {
+                "frames_read": 12,
+                "reconnects": 0,
+                "sequence": 3,
+                "connected": True,
+                "last_error": None,
+            }
 
     class StubHub:
         port = 8765
@@ -114,36 +150,58 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     assert "cam-back" in markdown
     assert "/stream/cam-front" in markdown
     assert "/stream/cam-back" in markdown
+    assert "atlas-live-head" in markdown
+    assert 'aria-label="Healthy"' in markdown
+    assert '<span class="rtsp-badge' not in markdown
+    # The column choice stays, but bare: the "N in a row" options sit
+    # beside the title with no caption, and there is no on/off toggle —
+    # leaving the page releases the streams via the hub's idle reaper.
+    assert "Live per row:" not in markdown
+    assert not at.toggle
+    assert "atlas-live-grid" in markdown
+    assert 'data-columns="2"' in markdown
 
-    at.toggle[0].set_value(False).run()
-
+    layout = next(widget for widget in at.radio if widget.label == "Live per row")
+    assert layout.options == ["1 in a row", "2 in a row", "3 in a row"]
+    assert layout.value == 2
+    layout.set_value(3).run()
     assert not at.exception
-    assert hub.stopped is True
+    assert at.session_state["live_columns_per_row"] == 3
 
 
 def test_settings_offers_live_notification_controls(dashboard_env):
     at = _run_page("settings", dashboard_env)
 
     assert not at.exception
-    toggles = [widget for widget in at.toggle
-               if widget.label == "Enable person-detection announcements"]
+    toggles = [
+        widget
+        for widget in at.toggle
+        if widget.label == "Enable person-detection announcements"
+    ]
     assert toggles and toggles[0].value is True
 
-    motion = [widget for widget in at.toggle
-              if widget.label == "Announce direction of movement"]
+    motion = [
+        widget
+        for widget in at.toggle
+        if widget.label == "Announce direction of movement"
+    ]
     assert motion and motion[0].value is True
 
-    sliders = [widget for widget in at.slider
-               if widget.label == "Chromecast announcement volume"]
+    sliders = [
+        widget
+        for widget in at.slider
+        if widget.label == "Chromecast announcement volume"
+    ]
     assert sliders
 
 
-def test_settings_scopes_announcement_controls_per_camera(
-        dashboard_env, monkeypatch):
+def test_settings_scopes_announcement_controls_per_camera(dashboard_env, monkeypatch):
     monkeypatch.setattr(
-        Config, "CAMERAS",
+        Config,
+        "CAMERAS",
         '[{"name":"front","url":"rtsp://front/stream"},'
-        '{"name":"back","url":"rtsp://back/stream"}]')
+        '{"name":"back","url":"rtsp://back/stream"}]',
+    )
     monkeypatch.setattr(Config, "RTSP_URL", None)
 
     at = _run_page("settings", dashboard_env)
@@ -154,6 +212,11 @@ def test_settings_scopes_announcement_controls_per_camera(
         assert "Enable person-detection announcements" + suffix in labels
         assert "Announce direction of movement" + suffix in labels
         assert "Announce only inside ROI" + suffix in labels
+        assert "Broadcast only during a schedule" + suffix in labels
+
+    multiselects = [widget.label for widget in at.multiselect]
+    for suffix in ("", " (front)", " (back)"):
+        assert "Scheduled days" + suffix in multiselects
 
     sliders = [widget.label for widget in at.slider]
     assert "Property line for front" in sliders
@@ -165,11 +228,56 @@ def test_settings_scopes_announcement_controls_per_camera(
     assert "Load snapshot" in buttons
 
 
+def test_settings_saves_the_broadcast_schedule_per_camera(dashboard_env, monkeypatch):
+    from datetime import time
+
+    monkeypatch.setattr(
+        Config, "CAMERAS", '[{"name":"front","url":"rtsp://front/stream"}]'
+    )
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
+    at = _run_page("settings", dashboard_env)
+    assert not at.exception
+
+    schedule_toggle = next(
+        widget
+        for widget in at.toggle
+        if widget.label == "Broadcast only during a schedule (front)"
+    )
+    schedule_toggle.set_value(True)
+    days = next(
+        widget for widget in at.multiselect if widget.label == "Scheduled days (front)"
+    )
+    days.set_value(["Sat", "Sun"])
+    starts = next(
+        widget for widget in at.time_input if widget.label == "Broadcast starts (front)"
+    )
+    starts.set_value(time(9, 0))
+    ends = next(
+        widget for widget in at.time_input if widget.label == "Broadcast ends (front)"
+    )
+    ends.set_value(time(17, 30))
+
+    # The All cameras form submits first, then the tab per camera.
+    save = [button for button in at.button if button.label == "Save schedule"][1]
+    save.click().run()
+
+    assert not at.exception
+    stored = json.loads(
+        (dashboard_env / "runtime_settings.json").read_text(encoding="utf-8")
+    )
+    assert stored["cameras"]["front"]["notification_schedule"] == {
+        "enabled": True,
+        "days": ["sat", "sun"],
+        "start": "09:00",
+        "end": "17:30",
+    }
+
+
 def test_roi_line_value_reads_a_rectangle():
     from src.dashboard.pages import _roi_line_value
 
-    assert _roi_line_value(
-        "0.0,0.57;1.0,0.57;1.0,1.0;0.0,1.0") == 0.57
+    assert _roi_line_value("0.0,0.57;1.0,0.57;1.0,1.0;0.0,1.0") == 0.57
     assert _roi_line_value("0.1,0.2;0.5,0.1;0.9,0.8") == 0.57
 
 
@@ -192,15 +300,13 @@ def test_overview_lists_recent_confirmed_captures(dashboard_env):
 
     markdown = " ".join(block.value for block in at.markdown)
     assert "✅ confirmed" in markdown
-    assert any(button.label.startswith("View details")
-               for button in at.button)
+    assert any(button.label.startswith("View details") for button in at.button)
 
 
 def test_detections_each_capture_opens_detail_dialog(dashboard_env):
     at = _run_page("detections", dashboard_env)
 
-    tiles = [button for button in at.button
-             if button.label.startswith("View details")]
+    tiles = [button for button in at.button if button.label.startswith("View details")]
     assert tiles
 
     at = tiles[0].click().run()

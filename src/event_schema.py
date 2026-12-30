@@ -24,6 +24,8 @@ IMAGE_PATH_FIELD = "path"
 
 # Recorded as the notification status when Settings mute the announcement.
 NOTIFICATION_MUTED = "muted"
+# Recorded when the per-camera broadcast schedule suppresses the announcement.
+NOTIFICATION_OUTSIDE_SCHEDULE = "outside_schedule"
 
 
 def new_frame_id() -> str:

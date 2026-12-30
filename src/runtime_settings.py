@@ -8,13 +8,28 @@ without a restart. Missing or unreadable files fall back to the defaults.
 import json
 import logging
 import os
+import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from src.config import Config
 
 LOGGER = logging.getLogger(__name__)
+
+WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DEFAULT_SCHEDULE_START = "07:00"
+DEFAULT_SCHEDULE_END = "22:00"
+
+_DAY_ALIASES = {
+    name: index
+    for index, name in enumerate(WEEKDAY_NAMES)
+} | {
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+    "friday": 4, "saturday": 5, "sunday": 6,
+}
+_TIME_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
 def _path() -> Path:
@@ -148,6 +163,142 @@ def set_notifications_enabled(enabled: bool,
     settings = load()
     settings["notifications_enabled"] = bool(enabled)
     save(settings)
+
+
+def _default_schedule() -> dict[str, Any]:
+    """Return the always-on schedule used when nothing is configured."""
+    return {
+        "enabled": False,
+        "days": list(WEEKDAY_NAMES),
+        "start": DEFAULT_SCHEDULE_START,
+        "end": DEFAULT_SCHEDULE_END,
+    }
+
+
+def _parse_schedule_time(value: Any) -> str | None:
+    """Return an ``HH:MM`` time, or None when ``value`` is malformed."""
+    if not isinstance(value, str):
+        return None
+    match = _TIME_PATTERN.match(value.strip())
+    if not match:
+        return None
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def _parse_schedule_day(value: Any) -> int | None:
+    """Return the Monday-based weekday index for a day name, or None."""
+    if not isinstance(value, str):
+        return None
+    return _DAY_ALIASES.get(value.strip().lower())
+
+
+def _coerce_schedule(value: Any) -> dict[str, Any] | None:
+    """Normalize a stored schedule; malformed values return None."""
+    if not isinstance(value, dict):
+        return None
+    enabled = value.get("enabled", False)
+    if not isinstance(enabled, bool):
+        return None
+    start = _parse_schedule_time(value.get("start")) or (
+        DEFAULT_SCHEDULE_START if value.get("start") is None else None)
+    end = _parse_schedule_time(value.get("end")) or (
+        DEFAULT_SCHEDULE_END if value.get("end") is None else None)
+    if start is None or end is None or start == end:
+        return None
+    raw_days = value.get("days")
+    if raw_days is None:
+        days = list(WEEKDAY_NAMES)
+    else:
+        if not isinstance(raw_days, (list, tuple)):
+            return None
+        indexes: set[int] = set()
+        for raw_day in raw_days:
+            index = _parse_schedule_day(raw_day)
+            if index is None:
+                return None
+            indexes.add(index)
+        days = [WEEKDAY_NAMES[index] for index in sorted(indexes)]
+    return {"enabled": enabled, "days": days, "start": start, "end": end}
+
+
+def notification_schedule(camera: str | None = None) -> dict[str, Any]:
+    """Return the effective broadcast schedule for ``camera``.
+
+    A camera override replaces the global schedule; missing or malformed
+    values fall back to the global schedule, then to a disabled (always-on)
+    default so announcements keep working until a schedule is saved.
+    """
+    settings = load()
+    schedule = None
+    if camera:
+        schedule = _coerce_schedule(
+            _camera_entry(settings, camera).get("notification_schedule"))
+    if schedule is None:
+        schedule = _coerce_schedule(settings.get("notification_schedule"))
+    return schedule if schedule is not None else _default_schedule()
+
+
+def set_notification_schedule(schedule: dict[str, Any],
+                              camera: str | None = None) -> None:
+    """Persist a broadcast schedule globally or for one camera.
+
+    Raises:
+        ValueError: if the schedule is malformed, or is enabled without days.
+    """
+    normalized = _coerce_schedule(schedule)
+    if normalized is None:
+        raise ValueError(
+            "A schedule needs at least one day, a start, and an end time "
+            "in HH:MM form, and the times must differ")
+    if normalized["enabled"] and not normalized["days"]:
+        raise ValueError("An enabled schedule needs at least one day")
+    if camera:
+        set_camera_setting(camera, "notification_schedule", normalized)
+        return
+    settings = load()
+    settings["notification_schedule"] = normalized
+    save(settings)
+
+
+def clear_notification_schedule(camera: str | None = None) -> None:
+    """Remove a schedule so the scope falls back to the global schedule."""
+    if camera:
+        clear_camera_setting(camera, "notification_schedule")
+        return
+    settings = load()
+    settings.pop("notification_schedule", None)
+    save(settings)
+
+
+def _schedule_minutes(value: str) -> int:
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def notifications_allowed_now(camera: str | None = None,
+                              now: datetime | None = None) -> bool:
+    """Return True when local time ``now`` falls inside the broadcast schedule.
+
+    Without an enabled schedule every time is allowed, preserving the
+    always-on behaviour. Windows whose end is not after their start cross
+    midnight and use the start day's membership.
+    """
+    schedule = notification_schedule(camera)
+    if not schedule["enabled"]:
+        return True
+    if not schedule["days"]:
+        return False
+    moment = now or datetime.now()
+    start = _schedule_minutes(schedule["start"])
+    end = _schedule_minutes(schedule["end"])
+    minutes = moment.hour * 60 + moment.minute
+    today = moment.weekday()
+    days = {WEEKDAY_NAMES.index(day) for day in schedule["days"]}
+    if start < end:
+        return today in days and start <= minutes < end
+    yesterday = (today - 1) % 7
+    return ((today in days and minutes >= start)
+            or (yesterday in days and minutes < end))
 
 
 def motion_detection_enabled(camera: str | None = None) -> bool:

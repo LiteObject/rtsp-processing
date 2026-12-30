@@ -20,6 +20,7 @@ from .event_schema import (
     EventType,
     ImageEvent,
     NOTIFICATION_MUTED,
+    NOTIFICATION_OUTSIDE_SCHEDULE,
     NotificationEvent,
     new_frame_id,
 )
@@ -647,6 +648,23 @@ class AsyncRTSPProcessingService:
                     target=self.notification_target.value,
                     path=detected_path,
                     status=NOTIFICATION_MUTED,
+                ).to_payload(),
+                frame_id,
+            )
+            return
+
+        if not runtime_settings.notifications_allowed_now(self.camera):
+            self.logger.info(
+                "Outside the broadcast schedule for %s; skipping: %s",
+                self.camera or "all cameras", message)
+            self._emit(
+                EventType.NOTIFICATION,
+                NotificationEvent(
+                    success=False,
+                    message=message,
+                    target=self.notification_target.value,
+                    path=detected_path,
+                    status=NOTIFICATION_OUTSIDE_SCHEDULE,
                 ).to_payload(),
                 frame_id,
             )

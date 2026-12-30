@@ -256,6 +256,44 @@ async def test_muted_announcements_skip_the_dispatcher(service, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_outside_schedule_skips_the_dispatcher(configured, monkeypatch):
+    """The broadcast schedule silences announcements but keeps analysis."""
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder, camera="front")
+    monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)
+
+    async def person(*args, **kwargs):
+        return {"person_present": True,
+                "status": "person",
+                "announcement": "Someone is at the door.",
+                "description": "Someone is at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    checked = []
+
+    def outside_schedule(camera=None, now=None):
+        checked.append(camera)
+        return False
+
+    monkeypatch.setattr(
+        services.runtime_settings, "notifications_allowed_now", outside_schedule)
+
+    assert await processing.process_frame_async(_frame()) is True
+    await processing.drain_notifications()
+
+    assert checked == ["front"]
+    assert processing.dispatcher.messages == []
+    scheduled_out = _events_of(
+        recorder, "notification", "outside_schedule")[-1]
+    assert scheduled_out["success"] is False
+    assert scheduled_out["message"] == "Person detected: Someone is at the door."
+    assert scheduled_out["path"].endswith("_Detected.jpg")
+    assert recorder.cameras[-1] == "front"
+    assert _events_of(recorder, "image", "detected")
+
+
+@pytest.mark.anyio
 async def test_repeated_track_is_throttled(service, monkeypatch):
     processing, recorder = service
     monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)

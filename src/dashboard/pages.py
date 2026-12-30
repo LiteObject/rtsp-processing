@@ -17,7 +17,7 @@ import os
 import secrets
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, time as dtime, timedelta
 from typing import Any, Optional
 
 import altair as alt
@@ -36,8 +36,9 @@ from src.dashboard.theme import (
     page_header,
     pipeline_strip,
     section_header,
+    status_icon,
 )
-from src.event_schema import NOTIFICATION_MUTED
+from src.event_schema import NOTIFICATION_MUTED, NOTIFICATION_OUTSIDE_SCHEDULE
 from src.event_store import EventStore
 from src.image_capture import cleanup_old_images
 from src.notification_dispatcher import NotificationDispatcher
@@ -45,8 +46,14 @@ from src.notification_dispatcher import NotificationDispatcher
 REFRESH_SECONDS = "2s"
 DEFAULT_PAGE_SIZE = 50
 
-EVENT_TYPES = ["all", "detection", "image", "analysis", "notification",
-               "analysis_skipped"]
+EVENT_TYPES = [
+    "all",
+    "detection",
+    "image",
+    "analysis",
+    "notification",
+    "analysis_skipped",
+]
 
 ATLAS_BLUE = "#2588ae"
 ATLAS_MUTED = "#326b89"
@@ -62,8 +69,9 @@ def require_access_token() -> bool:
     if st.session_state.get("authenticated"):
         return True
 
-    st.markdown('<p class="atlas-eyebrow">ACCESS / DASHBOARD</p>',
-                unsafe_allow_html=True)
+    st.markdown(
+        '<p class="atlas-eyebrow">ACCESS / DASHBOARD</p>', unsafe_allow_html=True
+    )
     entered = st.text_input("Access token", type="password")
     if entered:
         if secrets.compare_digest(entered, token):
@@ -78,7 +86,8 @@ def _store() -> tuple[Optional[EventStore], Optional[str]]:
     if error:
         st.warning(
             "The SQLite event store is not readable yet; showing events.json instead. "
-            f"Details: {error}")
+            f"Details: {error}"
+        )
     return store, error
 
 
@@ -103,22 +112,21 @@ def _metrics(store: Optional[EventStore]) -> dict[str, Any]:
         return {}
     day_ago = datetime.now() - timedelta(hours=24)
     tokens = store.token_totals(day_ago)
-    muted_notifications = store.count(event_type="notification",
-                                      status=NOTIFICATION_MUTED)
+    muted_notifications = store.count(
+        event_type="notification", status=NOTIFICATION_MUTED
+    )
     return {
         "by_type": store.type_totals(),
-        "confirmed": store.count(event_type="detection",
-                                 status="person_confirmed"),
+        "confirmed": store.count(event_type="detection", status="person_confirmed"),
         # Muted skips are recorded but never dispatched, so keep them out of "sent".
-        "notifications": (store.count(event_type="notification")
-                          - muted_notifications),
-        "notification_failures": store.count(event_type="notification",
-                                             status="error"),
+        "notifications": (store.count(event_type="notification") - muted_notifications),
+        "notification_failures": store.count(event_type="notification", status="error"),
         "last_24h": store.count(since=day_ago),
         "errors": store.count(status="error"),
         "tokens": tokens,
         "cost_usd": data.estimate_cost_usd(
-            tokens["input_tokens"], tokens["output_tokens"]),
+            tokens["input_tokens"], tokens["output_tokens"]
+        ),
     }
 
 
@@ -133,14 +141,19 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
     except ValueError:
         cameras = []
     if cameras:
-        camera_note = (data.camera_summary() if len(cameras) == 1
-                       else ", ".join(camera.name for camera in cameras))
+        camera_note = (
+            data.camera_summary()
+            if len(cameras) == 1
+            else ", ".join(camera.name for camera in cameras)
+        )
     else:
         camera_note = "no cameras configured"
     target = Config.NOTIFICATION_TARGET
     muted = not runtime_settings.notifications_enabled()
-    vision = (f"{Config.VISION_PROVIDER} · "
-              f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}")
+    vision = (
+        f"{Config.VISION_PROVIDER} · "
+        f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}"
+    )
     return [
         {
             "index": "01",
@@ -152,7 +165,9 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
             "index": "02",
             "name": "Detector",
             "state": "ok" if images else "muted",
-            "note": f"YOLO · {images:,} captures" if images else "YOLO · no captures yet",
+            "note": (
+                f"YOLO · {images:,} captures" if images else "YOLO · no captures yet"
+            ),
         },
         {
             "index": "03",
@@ -163,12 +178,20 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
         {
             "index": "04",
             "name": "Announce",
-            "state": ("warn" if failures
-                      else "muted" if muted
-                      else "ok" if notifications else "muted"),
-            "note": ("muted in Settings" if muted
-                     else f"{target} · {notifications:,} sent · {failures:,} failed"
-                     if notifications or failures else f"{target} · none yet"),
+            "state": (
+                "warn"
+                if failures
+                else "muted" if muted else "ok" if notifications else "muted"
+            ),
+            "note": (
+                "muted in Settings"
+                if muted
+                else (
+                    f"{target} · {notifications:,} sent · {failures:,} failed"
+                    if notifications or failures
+                    else f"{target} · none yet"
+                )
+            ),
         },
     ]
 
@@ -176,28 +199,49 @@ def _pipeline_stages(metrics: dict[str, Any]) -> list[dict[str, str]]:
 def _activity_chart(activity: list[dict[str, Any]]) -> alt.Chart:
     """24 hour event bars in the Atlas palette, with empty hours filled in."""
     now = datetime.now().replace(minute=0, second=0, microsecond=0)
-    counts = {(row["bucket"], row.get("camera") or ""): row["total"]
-              for row in activity}
+    counts = {
+        (row["bucket"], row.get("camera") or ""): row["total"] for row in activity
+    }
     labels = sorted({row.get("camera") or "" for row in activity})
     rows = []
     for offset in range(23, -1, -1):
         hour = now - timedelta(hours=offset)
         bucket = hour.strftime("%Y-%m-%dT%H")
         for label in labels:
-            rows.append({
-                "hour": hour.isoformat(),
-                "events": counts.get((bucket, label), 0),
-                "camera": label or "unknown",
-            })
+            rows.append(
+                {
+                    "hour": hour.isoformat(),
+                    "events": counts.get((bucket, label), 0),
+                    "camera": label or "unknown",
+                }
+            )
     encoding: dict[str, Any] = {
-        "x": alt.X("hour:T", title=None, axis=alt.Axis(
-            format="%H:%M", labelColor=ATLAS_MUTED, labelFontSize=11,
-            labelFont="Consolas, monospace", grid=False, tickSize=0,
-            domainColor=ATLAS_GOLD)),
-        "y": alt.Y("events:Q", title=None, axis=alt.Axis(
-            labelColor=ATLAS_MUTED, labelFontSize=11,
-            labelFont="Consolas, monospace", grid=True,
-            gridColor="rgba(24, 86, 121, 0.12)", domain=False, ticks=False)),
+        "x": alt.X(
+            "hour:T",
+            title=None,
+            axis=alt.Axis(
+                format="%H:%M",
+                labelColor=ATLAS_MUTED,
+                labelFontSize=11,
+                labelFont="Consolas, monospace",
+                grid=False,
+                tickSize=0,
+                domainColor=ATLAS_GOLD,
+            ),
+        ),
+        "y": alt.Y(
+            "events:Q",
+            title=None,
+            axis=alt.Axis(
+                labelColor=ATLAS_MUTED,
+                labelFontSize=11,
+                labelFont="Consolas, monospace",
+                grid=True,
+                gridColor="rgba(24, 86, 121, 0.12)",
+                domain=False,
+                ticks=False,
+            ),
+        ),
         "tooltip": [
             alt.Tooltip("hour:T", title="Hour", format="%b %d, %H:00"),
             alt.Tooltip("camera:N", title="Camera"),
@@ -206,10 +250,11 @@ def _activity_chart(activity: list[dict[str, Any]]) -> alt.Chart:
     }
     if len(labels) > 1:
         encoding["color"] = alt.Color(
-            "camera:N", title=None,
-            scale=alt.Scale(range=[ATLAS_BLUE, ATLAS_GOLD, "#185679", "#84b8cb"]))
-    mark_options: dict[str, Any] = {
-        "cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2}
+            "camera:N",
+            title=None,
+            scale=alt.Scale(range=[ATLAS_BLUE, ATLAS_GOLD, "#185679", "#84b8cb"]),
+        )
+    mark_options: dict[str, Any] = {"cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2}
     if len(labels) <= 1:
         mark_options["color"] = ATLAS_BLUE
     return (
@@ -222,16 +267,16 @@ def _activity_chart(activity: list[dict[str, Any]]) -> alt.Chart:
     )
 
 
-def _capture_tile(entry: dict, store: Optional[EventStore], meta: str,
-                  caption: Optional[str] = None) -> None:
+def _capture_tile(
+    entry: dict, store: Optional[EventStore], meta: str, caption: Optional[str] = None
+) -> None:
     """One capture card; clicking anywhere on it opens the detail dialog."""
     with st.container(key=f"capture-tile-{entry['name']}"):
-        st.image(entry["thumbnail"], caption=caption,
-                 use_container_width=True)
-        st.markdown(f'<p class="atlas-capture-meta">{meta}</p>',
-                    unsafe_allow_html=True)
-        if st.button(f"View details for {entry['name']}",
-                     key=f"open-capture-{entry['name']}"):
+        st.image(entry["thumbnail"], caption=caption, use_container_width=True)
+        st.markdown(f'<p class="atlas-capture-meta">{meta}</p>', unsafe_allow_html=True)
+        if st.button(
+            f"View details for {entry['name']}", key=f"open-capture-{entry['name']}"
+        ):
             show_capture(entry, store)
 
 
@@ -239,17 +284,22 @@ def _recent_confirmed(store: Optional[EventStore]) -> None:
     """Render the newest confirmed captures as clickable tiles."""
     entries = data.recent_confirmed_entries(limit=3)
     if not entries:
-        st.info("No confirmed captures yet. Frames appear here as soon as the "
-                "vision model confirms a person.")
+        st.info(
+            "No confirmed captures yet. Frames appear here as soon as the "
+            "vision model confirms a person."
+        )
         return
     columns = st.columns(len(entries), gap="medium")
     for column, entry in zip(columns, entries, strict=True):
         with column:
             captured = data.format_datetime_friendly(
-                entry["modified"], include_seconds=False)
+                entry["modified"], include_seconds=False
+            )
             _capture_tile(entry, store, f"{captured}<br>✅ confirmed")
-    st.caption("Click a capture to open the full frame with its metadata "
-               "and analysis details.")
+    st.caption(
+        "Click a capture to open the full frame with its metadata "
+        "and analysis details."
+    )
 
 
 def overview() -> None:
@@ -269,13 +319,18 @@ def overview() -> None:
     by_type = metrics.get("by_type", {})
     notifications = metrics.get("notifications", 0)
     failures = metrics.get("notification_failures", 0)
-    kpi_row([
-        ("Confirmed persons", f"{metrics.get('confirmed', 0):,}", "all time"),
-        ("Images captured", f"{by_type.get('image', 0):,}", "all time"),
-        ("Notifications", f"{notifications:,}",
-         f"all time · {failures:,} failed" if failures else "all time"),
-        ("Events", f"{metrics.get('last_24h', 0):,}", "last 24 h"),
-    ])
+    kpi_row(
+        [
+            ("Confirmed persons", f"{metrics.get('confirmed', 0):,}", "all time"),
+            ("Images captured", f"{by_type.get('image', 0):,}", "all time"),
+            (
+                "Notifications",
+                f"{notifications:,}",
+                f"all time · {failures:,} failed" if failures else "all time",
+            ),
+            ("Events", f"{metrics.get('last_24h', 0):,}", "last 24 h"),
+        ]
+    )
 
     tokens = metrics.get("tokens") or {}
     token_total = tokens.get("input_tokens", 0) + tokens.get("output_tokens", 0)
@@ -284,38 +339,53 @@ def overview() -> None:
         f"Vision tokens (24 h): {token_total:,} "
         f"(input {tokens.get('input_tokens', 0):,}, "
         f"output {tokens.get('output_tokens', 0):,})"
-        + (f" • estimated cost ${cost:.4f}" if cost else ""))
+        + (f" • estimated cost ${cost:.4f}" if cost else "")
+    )
 
     section_header("Pipeline", "LAST KNOWN STATE")
     pipeline_strip(_pipeline_stages(metrics))
     st.caption(
         "Signals come from configuration and stored event counts, not live "
-        "probes. Run Health for checks.")
+        "probes. Run Health for checks."
+    )
 
     section_header("Activity", "LAST 24 HOURS")
     if store is not None:
         activity = store.hourly_activity_by_camera(24)
         if activity:
-            st.altair_chart(_activity_chart(activity),
-                            use_container_width=True)
+            st.altair_chart(_activity_chart(activity), use_container_width=True)
             camera_totals = store.camera_type_totals(
-                datetime.now() - timedelta(hours=24))
-            if camera_totals and (len(camera_totals) > 1
-                                  or "unknown" not in camera_totals):
+                datetime.now() - timedelta(hours=24)
+            )
+            if camera_totals and (
+                len(camera_totals) > 1 or "unknown" not in camera_totals
+            ):
                 summary = " · ".join(
                     f"{name}: {totals.get('image', 0)} captures, "
                     f"{totals.get('notification', 0)} announcements"
-                    for name, totals in sorted(camera_totals.items()))
+                    for name, totals in sorted(camera_totals.items())
+                )
                 st.caption(f"Per camera (24 h): {summary}")
         else:
-            st.info("No events recorded yet. Start the worker with "
-                    "`python -m src.app --with-ui` or `python -m src.app`.")
+            st.info(
+                "No events recorded yet. Start the worker with "
+                "`python -m src.app --with-ui` or `python -m src.app`."
+            )
     else:
         st.info("The event database is not available yet, so charts are empty.")
 
 
-def _preview_panel(name: str, reader: Any, src: str) -> None:
-    """Render one camera's status and MJPEG image."""
+def _preview_panel(name: str, reader: Any, src: str) -> str:
+    """Return one camera's status and MJPEG image as a grid cell.
+
+    The cell is plain HTML so the Live page can lay every feed out in one
+    responsive CSS grid (see ``.atlas-live-grid`` in the theme) instead of
+    Streamlit columns, which never wrap. The name, status icon, and frame
+    count sit in a small caption line above the feed, outside the image,
+    so the camera's own timestamp overlay stays readable. The stream is
+    always embedded: the endpoint waits for frames, so the image starts
+    on its own when a camera connects or reconnects.
+    """
     stats = reader.stats() if reader is not None else {}
     connected = bool(stats.get("connected"))
     if connected:
@@ -324,32 +394,28 @@ def _preview_panel(name: str, reader: Any, src: str) -> None:
         state = "connecting"
     else:
         state = "unhealthy"
-    st.markdown(
-        f'<p class="atlas-eyebrow">{html.escape(name)}</p>'
-        f'{badge(state)}',
-        unsafe_allow_html=True,
-    )
-    # Always embed the stream: the endpoint waits for frames, so the image
-    # starts on its own when a camera connects or reconnects.
-    st.markdown(
-        f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
-        f'src="{html.escape(src, quote=True)}">',
-        unsafe_allow_html=True,
-    )
-    state = ("Streaming; the image updates by itself."
-             if connected else
-             "Waiting for frames; the image starts when the camera responds.")
-    st.caption(f"{state} {stats.get('frames_read', 0):,} frames received.")
+    meta = "Streaming" if connected else "Waiting for frames"
+    meta += f" · {stats.get('frames_read', 0):,} frames"
     if stats.get("last_error"):
-        st.caption(f"Last error: {stats['last_error']}")
+        meta += f" · {stats['last_error']}"
+    return (
+        '<figure class="atlas-live-cell">'
+        '<figcaption class="atlas-live-head">'
+        f'<span class="atlas-live-name">{html.escape(name)}</span>'
+        f"{status_icon(state)}"
+        f'<span class="atlas-live-meta">{html.escape(meta)}</span>'
+        "</figcaption>"
+        f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
+        f'src="{html.escape(src, quote=True)}">'
+        "</figure>"
+    )
 
 
 def _wait_for_frames(readers: dict[str, Any], timeout: float = 2.0) -> None:
     """Give new readers a moment so the first status render is accurate."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if all(reader.stats().get("connected")
-               for reader in readers.values()):
+        if all(reader.stats().get("connected") for reader in readers.values()):
             return
         time.sleep(0.1)
 
@@ -357,50 +423,77 @@ def _wait_for_frames(readers: dict[str, Any], timeout: float = 2.0) -> None:
 def live() -> None:
     """Live MJPEG previews for every configured camera."""
     apply_theme()
-    page_header(
-        "Live",
-        "CAMERAS / LIVE PREVIEW",
-        "The dashboard reads each camera directly and streams the newest "
-        "frame to this page; the capture worker keeps its own readers.",
-    )
     try:
         cameras = Config.camera_sources()
     except ValueError as exc:
         st.error(f"Camera configuration is invalid: {exc}")
         return
     if not cameras:
-        st.info("No cameras configured. Set CAMERAS in .env and restart "
-                "the dashboard.")
+        st.info(
+            "No cameras configured. Set CAMERAS in .env and restart " "the dashboard."
+        )
         return
 
     preview = live_preview.get_hub()
-    st.session_state.setdefault("live_preview_enabled", True)
-    enabled = st.toggle(
-        "Live preview",
-        key="live_preview_enabled",
-        help="Turning this off releases the dashboard's camera connections.",
-    )
-    if not enabled:
-        preview.stop()
-        st.info("Preview is off. Turn the switch on to reconnect the cameras.")
-        return
+    st.session_state.setdefault("live_columns_per_row", 2)
+    # Title, column choice, and refresh share one row so the feeds start
+    # higher on the page: the "N in a row" options sit right beside "Live"
+    # (the radio's own label is collapsed; its tooltip carries the
+    # meaning), and the refresh button hugs the right edge at its natural
+    # width. The theme sizes the title and radio columns to their content
+    # (only the refresh column grows) and lets the row wrap on very narrow
+    # windows instead of squeezing — Streamlit columns never wrap alone.
+    # There is no on/off switch: leaving the page releases the streams
+    # via the hub's idle reaper. The keyed container gives the theme a
+    # stable hook for the header-row rules.
+    with st.container(key="live-header"):
+        title_col, layout_col, refresh_col = st.columns(
+            [1.4, 1.6, 1.3], vertical_alignment="bottom"
+        )
+        with title_col:
+            st.title("Live")
+        with layout_col:
+            columns_per_row = st.radio(
+                "Live per row",
+                options=[1, 2, 3],
+                key="live_columns_per_row",
+                horizontal=True,
+                label_visibility="collapsed",
+                format_func=lambda value: f"{value} in a row",
+                help="How many camera feeds to show side by side.",
+            )
+        with refresh_col:
+            st.button("Refresh stream status")
 
     readers = preview.ensure(cameras)
     _wait_for_frames(readers)
-    origin = live_preview.origin_from_host(
-        live_preview.request_host(), preview.port)
-    columns = st.columns(min(2, len(cameras)), gap="medium")
-    for index, camera in enumerate(cameras):
-        with columns[index % len(columns)]:
-            _preview_panel(camera.name, readers.get(camera.name),
-                           preview.stream_url(origin, camera.name))
+    origin = live_preview.origin_from_host(live_preview.request_host(), preview.port)
+    # One HTML grid for every feed: the chosen column count is the desktop
+    # layout, and the theme's media queries collapse it to fewer columns
+    # (never below one) as the window narrows. Streamlit columns cannot do
+    # this — they keep their count and just squeeze.
+    cells = "".join(
+        _preview_panel(
+            camera.name,
+            readers.get(camera.name),
+            preview.stream_url(origin, camera.name),
+        )
+        for camera in cameras
+    )
+    st.markdown(
+        f'<div class="atlas-live-grid" data-columns="{columns_per_row}">{cells}</div>',
+        unsafe_allow_html=True,
+    )
 
-    st.caption(
-        "Previews run in the dashboard process and release their connections "
-        "shortly after the page is closed. With the capture worker running, "
-        "each camera serves two connections: one for detection and one for "
-        "this page.")
-    st.button("Refresh stream status")
+    st.markdown(
+        '<div class="atlas-info-card">'
+        '<span class="atlas-icon" aria-hidden="true">info</span>'
+        "<p>Previews run in the dashboard process and release their "
+        "connections shortly after the page is closed. With the capture "
+        "worker running, each camera serves two connections: one for "
+        "detection and one for this page.</p></div>",
+        unsafe_allow_html=True,
+    )
 
 
 def live_events() -> None:
@@ -415,14 +508,20 @@ def live_events() -> None:
 
     with st.container(border=True):
         event_type = st.segmented_control(
-            "Type", EVENT_TYPES, default="all",
-            format_func=lambda value: value.replace("_", " ").title())
+            "Type",
+            EVENT_TYPES,
+            default="all",
+            format_func=lambda value: value.replace("_", " ").title(),
+        )
         camera_col, search_col, pause_col, _spacer = st.columns(
-            [1.6, 3, 1, 1], vertical_alignment="bottom")
+            [1.6, 3, 1, 1], vertical_alignment="bottom"
+        )
         with camera_col:
             camera_choice = st.selectbox(
-                "Camera", _camera_options(store),
-                format_func=lambda value: value.replace("_", " ").title())
+                "Camera",
+                _camera_options(store),
+                format_func=lambda value: value.replace("_", " ").title(),
+            )
         with search_col:
             search = st.text_input("Search payloads", "")
         with pause_col:
@@ -439,14 +538,20 @@ def live_events() -> None:
         start = page * DEFAULT_PAGE_SIZE
         if store is not None:
             events = store.recent(
-                limit=DEFAULT_PAGE_SIZE, offset=start,
-                event_type=selected_type, search=search or None,
-                camera=selected_camera)
+                limit=DEFAULT_PAGE_SIZE,
+                offset=start,
+                event_type=selected_type,
+                search=search or None,
+                camera=selected_camera,
+            )
         else:
             events = data.load_events(
-                store, limit=DEFAULT_PAGE_SIZE,
-                event_type=selected_type, search=search or None,
-                camera=selected_camera)
+                store,
+                limit=DEFAULT_PAGE_SIZE,
+                event_type=selected_type,
+                search=search or None,
+                camera=selected_camera,
+            )
         if not events:
             st.info("No events match the current filters.")
             return
@@ -477,18 +582,31 @@ def live_events() -> None:
                 show_event(event, store)
         else:
             st.session_state.live_event_opened = None
-        st.caption(f"Page {page + 1} • showing {len(events)} events. "
-                   "Select a row (leftmost checkbox) to open its full image "
-                   "and details.")
+        st.caption(
+            f"Page {page + 1} • showing {len(events)} events. "
+            "Select a row (leftmost checkbox) to open its full image "
+            "and details."
+        )
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["Time", "Type", "Status", "Camera", "Detail", "Frame"])
         for row in rows:
-            writer.writerow([row["Time"], row["Type"], row["Status"],
-                             row["Camera"], row["Detail"], row["Frame"]])
+            writer.writerow(
+                [
+                    row["Time"],
+                    row["Type"],
+                    row["Status"],
+                    row["Camera"],
+                    row["Detail"],
+                    row["Frame"],
+                ]
+            )
         st.download_button(
-            "Download page (CSV)", buffer.getvalue(),
-            file_name=f"events-page-{page + 1}.csv", mime="text/csv")
+            "Download page (CSV)",
+            buffer.getvalue(),
+            file_name=f"events-page-{page + 1}.csv",
+            mime="text/csv",
+        )
 
     feed()
 
@@ -521,34 +639,39 @@ def detections() -> None:
 
     only_detected = st.checkbox("Only confirmed detections", value=False)
     visible = [entry for entry in entries if entry["detected"] or not only_detected]
-    camera_names = sorted(
-        {entry["camera"] for entry in entries if entry["camera"]})
+    camera_names = sorted({entry["camera"] for entry in entries if entry["camera"]})
     if camera_names:
         camera_choice = st.selectbox(
-            "Camera", ["all"] + camera_names,
-            format_func=lambda value: value.replace("_", " ").title())
+            "Camera",
+            ["all"] + camera_names,
+            format_func=lambda value: value.replace("_", " ").title(),
+        )
         if camera_choice != "all":
-            visible = [entry for entry in visible
-                       if entry["camera"] == camera_choice]
+            visible = [entry for entry in visible if entry["camera"] == camera_choice]
 
-    st.caption("Click a capture to open the full frame with its metadata "
-               "and analysis details.")
+    st.caption(
+        "Click a capture to open the full frame with its metadata "
+        "and analysis details."
+    )
 
     columns = st.columns(3, gap="medium")
     for index, entry in enumerate(visible):
         with columns[index % 3]:
-            camera_prefix = (f"{entry['camera']} • " if entry["camera"] else "")
-            meta = (f"{camera_prefix}"
-                    f"{data.format_datetime_friendly(entry['modified'])} • "
-                    f"{entry['size_kb']} KB"
-                    + (" • ✅ confirmed" if entry["detected"] else ""))
+            camera_prefix = f"{entry['camera']} • " if entry["camera"] else ""
+            meta = (
+                f"{camera_prefix}"
+                f"{data.format_datetime_friendly(entry['modified'])} • "
+                f"{entry['size_kb']} KB"
+                + (" • ✅ confirmed" if entry["detected"] else "")
+            )
             _capture_tile(entry, store, meta, caption=entry["name"])
 
 
 def _eyebrow(text: str) -> None:
     st.markdown(
         f'<p class="atlas-eyebrow atlas-eyebrow--spaced">{text}</p>',
-        unsafe_allow_html=True)
+        unsafe_allow_html=True,
+    )
 
 
 def _analysis_section(details: dict[str, Any]) -> None:
@@ -556,18 +679,25 @@ def _analysis_section(details: dict[str, Any]) -> None:
     analysis = details.get("analysis") or {}
     telemetry = []
     if analysis.get("provider"):
-        telemetry.append((
-            "Provider",
-            f"{analysis['provider']} · {analysis.get('model') or 'default'}"))
+        telemetry.append(
+            (
+                "Provider",
+                f"{analysis['provider']} · {analysis.get('model') or 'default'}",
+            )
+        )
     if analysis.get("latency_ms") is not None:
-        telemetry.append((
-            "Latency", f"{float(analysis['latency_ms']):,.0f} ms"))
-    if (analysis.get("input_tokens") is not None
-            or analysis.get("output_tokens") is not None):
-        telemetry.append((
-            "Tokens",
-            f"{int(analysis.get('input_tokens') or 0):,} in / "
-            f"{int(analysis.get('output_tokens') or 0):,} out"))
+        telemetry.append(("Latency", f"{float(analysis['latency_ms']):,.0f} ms"))
+    if (
+        analysis.get("input_tokens") is not None
+        or analysis.get("output_tokens") is not None
+    ):
+        telemetry.append(
+            (
+                "Tokens",
+                f"{int(analysis.get('input_tokens') or 0):,} in / "
+                f"{int(analysis.get('output_tokens') or 0):,} out",
+            )
+        )
     if telemetry:
         _eyebrow("ANALYSIS")
         facts(telemetry)
@@ -584,11 +714,18 @@ def _announcement_section(details: dict[str, Any]) -> None:
             target = notification.get("target") or "unknown target"
             if notification.get("status") == NOTIFICATION_MUTED:
                 st.caption(
-                    "🔇 Announcements are muted in Settings; nothing was spoken.")
+                    "🔇 Announcements are muted in Settings; nothing was spoken."
+                )
+            elif notification.get("status") == NOTIFICATION_OUTSIDE_SCHEDULE:
+                st.caption(
+                    "🕒 Outside this camera's broadcast schedule; nothing was "
+                    "spoken."
+                )
             else:
                 st.caption(
                     f"{'✅ Sent' if notification.get('success') else '⚠️ Not sent'} "
-                    f"to {target}")
+                    f"to {target}"
+                )
         else:
             st.caption("No notification was recorded for this capture.")
     else:
@@ -614,13 +751,15 @@ def show_capture(entry: dict, store: Optional[EventStore]) -> None:
             _eyebrow("DESCRIPTION")
             st.write(description)
     with info_col:
-        facts([
-            ("Captured", data.format_datetime_friendly(entry["modified"])),
-            ("Camera", entry.get("camera") or "—"),
-            ("Size", f"{entry['size_kb']} KB"),
-            ("Confirmed", "✅ yes" if entry["detected"] else "not confirmed"),
-            ("Frame", details.get("frame") or "not recorded"),
-        ])
+        facts(
+            [
+                ("Captured", data.format_datetime_friendly(entry["modified"])),
+                ("Camera", entry.get("camera") or "—"),
+                ("Size", f"{entry['size_kb']} KB"),
+                ("Confirmed", "✅ yes" if entry["detected"] else "not confirmed"),
+                ("Frame", details.get("frame") or "not recorded"),
+            ]
+        )
         _analysis_section(details)
         _announcement_section(details)
 
@@ -637,23 +776,30 @@ def show_event(event: dict, store: Optional[EventStore]) -> None:
     detail = _payload_detail(payload)
 
     def event_facts() -> None:
-        facts([
-            ("Time", row["Time"]),
-            ("Type", row["Type"]),
-            ("Camera", row["Camera"]),
-            ("Status", row["Status"] or "—"),
-            ("Frame", row["Frame"] or "—"),
-        ])
+        facts(
+            [
+                ("Time", row["Time"]),
+                ("Type", row["Type"]),
+                ("Camera", row["Camera"]),
+                ("Status", row["Status"] or "—"),
+                ("Frame", row["Frame"] or "—"),
+            ]
+        )
 
     def event_detail() -> None:
-        known = {description, details.get("detection"),
-                 (details.get("notification") or {}).get("message")}
+        known = {
+            description,
+            details.get("detection"),
+            (details.get("notification") or {}).get("message"),
+        }
         if detail and detail not in known:
             _eyebrow("EVENT")
             st.write(detail)
         with st.expander("Payload"):
-            st.code(data.redact_secrets(json.dumps(
-                payload, indent=2, default=str)), language="json")
+            st.code(
+                data.redact_secrets(json.dumps(payload, indent=2, default=str)),
+                language="json",
+            )
 
     if image_path:
         image_col, info_col = st.columns([3, 2], gap="large")
@@ -684,15 +830,15 @@ def health() -> None:
     )
 
     if st.button("Run health checks"):
-        st.session_state.health_results = asyncio.run(
-            health_checks.run_health_checks())
+        st.session_state.health_results = asyncio.run(health_checks.run_health_checks())
     results = st.session_state.get("health_results") or {}
     if results:
         for name, healthy in results.items():
             st.markdown(
                 f"{badge('healthy' if healthy else 'unhealthy')} "
                 f"**{name.replace('_', ' ').title()}**",
-                unsafe_allow_html=True)
+                unsafe_allow_html=True,
+            )
     else:
         st.info("No checks have run in this session.")
 
@@ -706,31 +852,39 @@ def health() -> None:
         if last_error:
             st.markdown(
                 '<p class="atlas-eyebrow atlas-eyebrow--spaced">LAST PROBLEM</p>',
-                unsafe_allow_html=True)
+                unsafe_allow_html=True,
+            )
             event_table(data.event_feed_rows([last_error]))
 
     section_header("Configuration", "EFFECTIVE")
-    facts([
-        ("Vision", f"{Config.VISION_PROVIDER} · "
-                   f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}"),
-        ("Fallback", Config.VISION_FALLBACK_PROVIDER),
-        ("Thinking", Config.DEEPSEEK_THINKING),
-        ("Image detail", Config.DEEPSEEK_IMAGE_DETAIL),
-    ])
+    facts(
+        [
+            (
+                "Vision",
+                f"{Config.VISION_PROVIDER} · "
+                f"{Config.vision_model_for(Config.VISION_PROVIDER) or 'default'}",
+            ),
+            ("Fallback", Config.VISION_FALLBACK_PROVIDER),
+            ("Thinking", Config.DEEPSEEK_THINKING),
+            ("Image detail", Config.DEEPSEEK_IMAGE_DETAIL),
+        ]
+    )
 
     st.divider()
     if runtime_settings.notifications_enabled():
         st.caption("Send a test announcement (opt-in, speaks on the real devices).")
     else:
-        st.caption("Announcements are muted in Settings; this explicit test still speaks.")
+        st.caption(
+            "Announcements are muted in Settings; this explicit test still speaks."
+        )
     if st.checkbox("I want to send a test notification"):
         if st.button("Send test notification"):
             dispatcher = NotificationDispatcher(
                 google_device_ip=Config.GOOGLE_DEVICE_IP or "",
-                google_device_name=Config.GOOGLE_DEVICE_NAME)
+                google_device_name=Config.GOOGLE_DEVICE_NAME,
+            )
             try:
-                ok = asyncio.run(dispatcher.notify(
-                    "Dashboard test notification"))
+                ok = asyncio.run(dispatcher.notify("Dashboard test notification"))
             finally:
                 dispatcher.cleanup()
             st.success("Sent" if ok else "Failed — check the logs")
@@ -745,16 +899,15 @@ def logs() -> None:
         "Last 400 matching lines from logs/rtsp_processing.log.",
     )
     path = str(data.PROJECT_ROOT / "logs" / "rtsp_processing.log")
-    level = st.selectbox("Level", ["all", "INFO", "WARNING", "ERROR"],
-                         index=0)
-    lines = data.tail_log(
-        path, lines=400, level=None if level == "all" else level)
+    level = st.selectbox("Level", ["all", "INFO", "WARNING", "ERROR"], index=0)
+    lines = data.tail_log(path, lines=400, level=None if level == "all" else level)
     if not lines:
         st.info(f"No log lines matched ({path}).")
         return
     st.code("\n".join(lines), language="text")
-    st.download_button("Download tail", "\n".join(lines),
-                       file_name="rtsp_processing_tail.log")
+    st.download_button(
+        "Download tail", "\n".join(lines), file_name="rtsp_processing_tail.log"
+    )
 
 
 def _scope_suffix(camera: Optional[str]) -> str:
@@ -769,7 +922,8 @@ def _notifications_toggle(camera: Optional[str]) -> bool:
         value=enabled,
         key=f"notifications_{camera or 'all'}",
         help="Muting stops announcements on every target immediately. "
-             "Capture and analysis keep running.")
+        "Capture and analysis keep running.",
+    )
     if requested != enabled:
         try:
             runtime_settings.set_notifications_enabled(requested, camera)
@@ -788,8 +942,9 @@ def _motion_toggle(camera: Optional[str]) -> bool:
         value=enabled,
         key=f"motion_{camera or 'all'}",
         help="Adds a sub-second burst of YOLO frames at detection time so the "
-             "announcement can say whether the person is approaching or moving "
-             "away. Set MOTION_DOOR_ROI to announce movement toward the door.")
+        "announcement can say whether the person is approaching or moving "
+        "away. Set MOTION_DOOR_ROI to announce movement toward the door.",
+    )
     if requested != enabled:
         try:
             runtime_settings.set_motion_detection_enabled(requested, camera)
@@ -802,15 +957,15 @@ def _motion_toggle(camera: Optional[str]) -> bool:
 
 def _announce_only_toggle(camera: Optional[str]) -> bool:
     """Render the announce-only-ROI switch for one scope."""
-    enabled = runtime_settings.announce_roi_only(
-        Config.YOLO_ROI_ANNOUNCE_ONLY, camera)
+    enabled = runtime_settings.announce_roi_only(Config.YOLO_ROI_ANNOUNCE_ONLY, camera)
     requested = st.toggle(
         "Announce only inside ROI" + _scope_suffix(camera),
         value=enabled,
         key=f"announce_roi_only_{camera or 'all'}",
         help="On: everyone is still captured and analysed, but only people "
-             "whose feet are inside the ROI are announced. Off: the ROI also "
-             "gates capture, so people outside it are ignored entirely.")
+        "whose feet are inside the ROI are announced. Off: the ROI also "
+        "gates capture, so people outside it are ignored entirely.",
+    )
     if requested != enabled:
         try:
             runtime_settings.set_announce_roi_only(requested, camera)
@@ -827,11 +982,14 @@ def _volume_slider(camera: Optional[str]) -> int:
     current = runtime_settings.chromecast_volume(default_volume, camera)
     percent = st.slider(
         "Chromecast announcement volume" + _scope_suffix(camera),
-        min_value=0, max_value=100,
-        value=round(current * 100), step=5,
+        min_value=0,
+        max_value=100,
+        value=round(current * 100),
+        step=5,
         key=f"volume_{camera or 'all'}",
         help="Set on the Google Home/Cast device before each announcement. "
-             f"Falls back to BROADCAST_VOLUME ({round(default_volume * 100)}%).")
+        f"Falls back to BROADCAST_VOLUME ({round(default_volume * 100)}%).",
+    )
     if percent != round(current * 100):
         try:
             runtime_settings.set_chromecast_volume(percent / 100, camera)
@@ -848,12 +1006,14 @@ def _template_error(template: str) -> Optional[str]:
 
     allowed = {"desc", "announcement", "camera"}
     try:
-        fields = [field for _literal, field, _spec, _conv
-                  in string.Formatter().parse(template) if field]
+        fields = [
+            field
+            for _literal, field, _spec, _conv in string.Formatter().parse(template)
+            if field
+        ]
     except ValueError as exc:
         return f"Invalid template: {exc}"
-    unknown = sorted({field.split(".")[0].split("[")[0] for field in fields}
-                     - allowed)
+    unknown = sorted({field.split(".")[0].split("[")[0] for field in fields} - allowed)
     if unknown:
         names = ", ".join("{" + name + "}" for name in unknown)
         return f"Unknown placeholder(s): {names}"
@@ -869,7 +1029,8 @@ def _template_editor(camera: Optional[str]) -> str:
             "Announcement template" + _scope_suffix(camera),
             value=effective,
             help="Placeholders: {desc} and {announcement} hold the detected "
-                 "person's text; {camera} is the camera name.")
+            "person's text; {camera} is the camera name.",
+        )
         save_col, reset_col, _spacer = st.columns([1, 1, 3])
         save = save_col.form_submit_button("Save template")
         reset = reset_col.form_submit_button("Reset to default")
@@ -893,6 +1054,96 @@ def _template_editor(camera: Optional[str]) -> str:
             st.rerun()
     st.caption(f"Effective: `{effective}`")
     return effective
+
+
+_SCHEDULE_DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def _schedule_clock(value: str) -> dtime:
+    """Convert a stored ``HH:MM`` value into a time widget default."""
+    hours, minutes = value.split(":")
+    return dtime(int(hours), int(minutes))
+
+
+def _schedule_summary(schedule: dict[str, Any]) -> str:
+    """Describe an effective broadcast schedule in one line."""
+    if not schedule["enabled"]:
+        return "off — announcements are not time-restricted"
+    days = schedule["days"]
+    if not days:
+        return "on — no days selected, so announcements stay silent"
+    if len(days) == len(runtime_settings.WEEKDAY_NAMES):
+        day_text = "every day"
+    else:
+        day_text = ", ".join(day.title() for day in days)
+    overnight = " (overnight)" if schedule["end"] <= schedule["start"] else ""
+    return (
+        f"on — {day_text}, {schedule['start']}–{schedule['end']} "
+        f"worker local time{overnight}"
+    )
+
+
+def _schedule_editor(camera: Optional[str]) -> None:
+    """Render the broadcast-schedule form for one scope."""
+    schedule = runtime_settings.notification_schedule(camera)
+    selected = [day.title() for day in schedule["days"]]
+    with st.form(f"schedule_form_{camera or 'all'}"):
+        enabled = st.toggle(
+            "Broadcast only during a schedule" + _scope_suffix(camera),
+            value=schedule["enabled"],
+            key=f"schedule_enabled_{camera or 'all'}",
+            help="On: announcements go out only inside the scheduled days and "
+            "times, in the worker's local time. Capture and analysis keep "
+            "running outside it.",
+        )
+        days = st.multiselect(
+            "Scheduled days" + _scope_suffix(camera),
+            options=_SCHEDULE_DAY_LABELS,
+            default=selected,
+            key=f"schedule_days_{camera or 'all'}",
+            help="Leave empty to keep announcements silent every day.",
+        )
+        start_col, end_col = st.columns(2)
+        start = start_col.time_input(
+            "Broadcast starts" + _scope_suffix(camera),
+            value=_schedule_clock(schedule["start"]),
+            step=timedelta(minutes=5),
+            key=f"schedule_start_{camera or 'all'}",
+        )
+        end = end_col.time_input(
+            "Broadcast ends" + _scope_suffix(camera),
+            value=_schedule_clock(schedule["end"]),
+            step=timedelta(minutes=5),
+            key=f"schedule_end_{camera or 'all'}",
+            help="An end time not after the start crosses midnight into the "
+            "next day.",
+        )
+        save_col, reset_col, _spacer = st.columns([1, 1, 3])
+        save = save_col.form_submit_button("Save schedule")
+        reset = reset_col.form_submit_button("Reset schedule")
+    if save:
+        try:
+            runtime_settings.set_notification_schedule(
+                {
+                    "enabled": enabled,
+                    "days": [day.lower() for day in days],
+                    "start": start.strftime("%H:%M"),
+                    "end": end.strftime("%H:%M"),
+                },
+                camera,
+            )
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not save the schedule: {exc}")
+        else:
+            st.rerun()
+    if reset:
+        try:
+            runtime_settings.clear_notification_schedule(camera)
+        except OSError as exc:
+            st.error(f"Could not reset the schedule: {exc}")
+        else:
+            st.rerun()
+    st.caption(f"Schedule: {_schedule_summary(schedule)}")
 
 
 def _roi_line_value(spec: str) -> float:
@@ -938,18 +1189,17 @@ def _overlay_polygon(jpeg_bytes: bytes, roi) -> bytes:
     import cv2
     import numpy as np
 
-    frame = cv2.imdecode(
-        np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    frame = cv2.imdecode(np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None or len(roi) < 3:
         return jpeg_bytes
     height, width = frame.shape[:2]
     points = np.array(
-        [[int(x * width), int(y * height)] for x, y in roi], dtype=np.int32)
+        [[int(x * width), int(y * height)] for x, y in roi], dtype=np.int32
+    )
     shaded = frame.copy()
     cv2.fillPoly(shaded, [points], (40, 30, 200))
     frame = cv2.addWeighted(shaded, 0.25, frame, 0.75, 0)
-    cv2.polylines(frame, [points], isClosed=True, color=(40, 30, 200),
-                  thickness=3)
+    cv2.polylines(frame, [points], isClosed=True, color=(40, 30, 200), thickness=3)
     ok, buffer = cv2.imencode(".jpg", frame)
     return buffer.tobytes() if ok else jpeg_bytes
 
@@ -959,9 +1209,11 @@ def _roi_editor(camera) -> None:
     from src.person_gate import parse_roi
 
     section_header("Detection ROI", "PER CAMERA")
-    st.caption("The gate tests the bottom-centre of each box (the feet). The "
-               "ROI decides which people count, or in announce-only mode only "
-               "who gets announced.")
+    st.caption(
+        "The gate tests the bottom-centre of each box (the feet). The "
+        "ROI decides which people count, or in announce-only mode only "
+        "who gets announced."
+    )
     override = runtime_settings.roi(camera.name)
     effective_spec = override or Config.YOLO_ROI
     source = "camera override" if override else "YOLO_ROI / whole frame"
@@ -969,11 +1221,14 @@ def _roi_editor(camera) -> None:
     st.caption(f"Effective ROI source: {source}")
 
     line = st.slider(
-        f"Property line for {camera.name}", min_value=0.0, max_value=1.0,
-        value=_roi_line_value(effective_spec), step=0.01,
+        f"Property line for {camera.name}",
+        min_value=0.0,
+        max_value=1.0,
+        value=_roi_line_value(effective_spec),
+        step=0.01,
         key=f"roi_line_{camera.name}",
-        help="Everything below this fraction of the frame height is inside "
-             "the ROI.")
+        help="Everything below this fraction of the frame height is inside " "the ROI.",
+    )
     spec = f"0.0,{line:.2f};1.0,{line:.2f};1.0,1.0;0.0,1.0"
 
     snapshot_key = f"roi_snapshot_{camera.name}"
@@ -985,8 +1240,7 @@ def _roi_editor(camera) -> None:
             st.error("Could not read a frame from this camera.")
         else:
             st.session_state[snapshot_key] = snapshot
-    if clear_col.button("Clear ROI override",
-                        key=f"roi_clear_{camera.name}"):
+    if clear_col.button("Clear ROI override", key=f"roi_clear_{camera.name}"):
         try:
             runtime_settings.clear_camera_roi(camera.name)
         except OSError as exc:
@@ -996,14 +1250,15 @@ def _roi_editor(camera) -> None:
 
     snapshot = st.session_state.get(snapshot_key)
     if snapshot:
-        st.image(_overlay_polygon(snapshot, parse_roi(spec)),
-                 caption=f"{camera.name}: ROI preview (line at {line:.0%})",
-                 use_container_width=True)
+        st.image(
+            _overlay_polygon(snapshot, parse_roi(spec)),
+            caption=f"{camera.name}: ROI preview (line at {line:.0%})",
+            use_container_width=True,
+        )
     else:
         st.caption("Load a snapshot to preview the ROI on a live frame.")
 
-    if st.button(f"Save ROI for {camera.name}",
-                 key=f"roi_save_{camera.name}"):
+    if st.button(f"Save ROI for {camera.name}", key=f"roi_save_{camera.name}"):
         try:
             runtime_settings.set_camera_roi(camera.name, spec)
         except (OSError, ValueError) as exc:
@@ -1021,8 +1276,10 @@ def _camera_scope(camera) -> None:
     announce_only = _announce_only_toggle(camera.name)
     volume = _volume_slider(camera.name)
     _template_editor(camera.name)
-    if st.button(f"Clear all overrides for {camera.name}",
-                 key=f"clear_camera_{camera.name}"):
+    _schedule_editor(camera.name)
+    if st.button(
+        f"Clear all overrides for {camera.name}", key=f"clear_camera_{camera.name}"
+    ):
         try:
             runtime_settings.clear_camera(camera.name)
         except OSError as exc:
@@ -1034,7 +1291,8 @@ def _camera_scope(camera) -> None:
         + ("announcements enabled" if enabled else "muted")
         + (" · direction announced" if motion_enabled else "")
         + (" · announce-only ROI" if announce_only else "")
-        + f" · volume {volume}%")
+        + f" · volume {volume}%"
+    )
     _roi_editor(camera)
 
 
@@ -1047,12 +1305,14 @@ def _global_scope() -> None:
     announce_only = _announce_only_toggle(None)
     volume = _volume_slider(None)
     _template_editor(None)
+    _schedule_editor(None)
     st.caption(
         f"Target: `{Config.NOTIFICATION_TARGET}` · "
         + ("announcements enabled" if enabled else "muted")
         + (" · direction announced" if motion_enabled else "")
         + (" · announce-only ROI" if announce_only else "")
-        + f" · volume {volume}%")
+        + f" · volume {volume}%"
+    )
 
 
 def settings() -> None:
@@ -1061,9 +1321,9 @@ def settings() -> None:
     page_header(
         "Settings",
         "CONFIG / LIVE SWITCH",
-        "Announcement switches, volume, templates, and the ROI are per camera "
-        "and apply immediately; other values come from .env and apply after a "
-        "worker restart.",
+        "Announcement switches, volume, templates, broadcast schedules, and the "
+        "ROI are per camera and apply immediately; other values come from .env "
+        "and apply after a worker restart.",
     )
 
     try:
@@ -1081,8 +1341,7 @@ def settings() -> None:
             _camera_scope(camera)
 
     section_header("Effective configuration", "READ ONLY")
-    st.dataframe(data.config_rows(), hide_index=True,
-                 use_container_width=True)
+    st.dataframe(data.config_rows(), hide_index=True, use_container_width=True)
 
     section_header("Data handling", "PRIVACY")
     st.markdown(
@@ -1093,21 +1352,23 @@ def settings() -> None:
         "- Local-only setups use `VISION_PROVIDER=ollama` and "
         "`NOTIFICATION_TARGET=local_speaker`.\n"
         "- Set `DASHBOARD_ACCESS_TOKEN` before exposing the dashboard beyond "
-        "localhost.")
+        "localhost."
+    )
 
     section_header("Retention", "LIMITS")
     st.write(
         f"Events: {Config.EVENTS_RETENTION_DAYS} days / "
         f"{Config.EVENTS_MAX_ROWS:,} rows; images: {Config.MAX_IMAGES} files / "
-        f"{Config.MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+        f"{Config.MAX_IMAGE_BYTES // (1024 * 1024)} MB."
+    )
 
     if st.checkbox("I understand this permanently deletes old events and captures"):
         if st.button("Prune now"):
             removed_events = _prune_events()
-            removed_files = sum(cleanup_old_images(directory)
-                                for directory in data.capture_dirs())
-            st.success(
-                f"Removed {removed_events} events and {removed_files} captures.")
+            removed_files = sum(
+                cleanup_old_images(directory) for directory in data.capture_dirs()
+            )
+            st.success(f"Removed {removed_events} events and {removed_files} captures.")
 
 
 def _prune_events() -> int:
@@ -1124,4 +1385,3 @@ def _prune_events() -> int:
         return store.prune()
     finally:
         store.close()
-

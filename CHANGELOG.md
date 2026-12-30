@@ -20,6 +20,15 @@ This release covers Phases 0–5 of the improvement plan.
   (`YOLO_ROI` is re-read per frame and the person gate is rebuilt only when the
   policy changes). Every resolved value is isolated per camera, including the
   volume passed to the Cast/local TTS providers.
+- **Per-camera broadcast schedules.** Each Settings tab gains a
+  **Broadcast only during a schedule** form: pick the days, a start, and an end
+  in the worker's local time (an end before the start crosses midnight).
+  Outside the window the pipeline still captures and analyses, but skips the
+  announcement and records it as **Outside schedule** in the event feed.
+  Schedules live under `notification_schedule` as the global default and
+  `cameras.<name>.notification_schedule` as a per-camera override in
+  `runtime_settings.json`; the worker re-reads them for every announcement, and
+  the default stays off so existing setups keep broadcasting around the clock.
 - **Direction-of-travel announcements.** Each detection can collect a
   sub-second burst of extra YOLO passes (`MOTION_BURST_FRAMES`,
   `MOTION_BURST_INTERVAL`) and compare the nearest person's box across it, so
@@ -33,10 +42,17 @@ This release covers Phases 0–5 of the improvement plan.
   `RTSPStreamReader` per configured camera and relays the newest frames as
   multipart MJPEG from a local, per-process-keyed endpoint; the page embeds the
   streams as images and shows per-camera status (`src/dashboard/live.py`).
-  Readers start on demand, stop after two minutes without a viewer, and the
-  page switch releases the camera connections immediately. Camera names and
+  Readers start on demand and stop after two minutes without a viewer, so
+  leaving the page releases the camera connections. Camera names and
   streams are never written to disk. An optional `preview_url` per camera lets
   previews use the sharper main stream while detection keeps the substream.
+  The page shows each camera's status as a compact icon beside its name
+  instead of a full badge. The feeds sit in one responsive CSS grid driven
+  by a compact **Live per row** choice ("1 in a row" / "2 in a row" /
+  "3 in a row", remembered for the session) that steps down as the window
+  narrows; the title, that choice, and a natural-width refresh button
+  share a single header row that wraps instead of squeezing, and each
+  feed keeps its 16:9 shape at every width.
 - **Multiple RTSP cameras in one worker.** `CAMERAS` accepts a JSON list of
   `{"name", "url"}` cameras; `RTSP_URL` remains the single-camera fallback
   (camera `default`). Each camera gets its own reader, monotonic schedule,
