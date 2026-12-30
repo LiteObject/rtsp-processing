@@ -436,23 +436,18 @@ def live() -> None:
 
     preview = live_preview.get_hub()
     st.session_state.setdefault("live_columns_per_row", 2)
-    # Title, column choice, and refresh share one row so the feeds start
-    # higher on the page: the "N in a row" options sit right beside "Live"
-    # (the radio's own label is collapsed; its tooltip carries the
-    # meaning), and the refresh button hugs the right edge at its natural
-    # width. The theme sizes the title and radio columns to their content
-    # (only the refresh column grows) and lets the row wrap on very narrow
+    # The "Live" title and the "N in a row" options stack in the left
+    # column (the radio's own label is collapsed; its tooltip carries the
+    # meaning), with the refresh button on the same row at the right edge
+    # at its natural width. The theme lets this row wrap on very narrow
     # windows instead of squeezing — Streamlit columns never wrap alone.
     # There is no on/off switch: leaving the page releases the streams
     # via the hub's idle reaper. The keyed container gives the theme a
     # stable hook for the header-row rules.
     with st.container(key="live-header"):
-        title_col, layout_col, refresh_col = st.columns(
-            [1.4, 1.6, 1.3], vertical_alignment="bottom"
-        )
+        title_col, refresh_col = st.columns([3, 1], vertical_alignment="bottom")
         with title_col:
             st.title("Live")
-        with layout_col:
             columns_per_row = st.radio(
                 "Live per row",
                 options=[1, 2, 3],

@@ -267,32 +267,19 @@ _CSS = """
   }
   .atlas-live-grid[data-columns="1"] { grid-template-columns: minmax(0, 1fr); }
   .atlas-live-grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  /* Live page header (keyed container): the "N in a row" radio sits right
-     beside the "Live" title (its own label is collapsed), so the title
-     and radio columns keep a fixed content-sized basis instead of growing
-     equally; only the refresh column flexes, pushing its natural-width
-     button to the right edge. The row wraps onto a second line on narrow
-     windows instead of squeezing — Streamlit columns never wrap alone.
-     The columns are grandchildren of the keyed vertical block (the
-     horizontal block sits between), hence descendant selectors. */
+  /* Live page header (keyed container): the "Live" title and the
+     "N in a row" radio stack in the left column (the radio's own label is
+     collapsed), and the refresh button sits at its natural width on the
+     right edge of the same row. The row wraps onto a second line on
+     narrow windows instead of squeezing — Streamlit columns never wrap
+     alone. The columns are grandchildren of the keyed vertical block
+     (the horizontal block sits between), hence descendant selectors. */
   [class*="st-key-live-header"] [data-testid="stHorizontalBlock"] {
     flex-wrap: wrap;
     row-gap: 0.75rem;
   }
   [class*="st-key-live-header"] [data-testid="stColumn"] {
-    flex: 0 1 auto;
     min-width: 0;
-  }
-  /* Cap the title and radio columns at their content: their inner blocks
-     are full-width, so `flex-basis: auto` alone still lets them grow. */
-  [class*="st-key-live-header"] [data-testid="stColumn"]:first-child {
-    max-width: 8rem;
-  }
-  [class*="st-key-live-header"] [data-testid="stColumn"]:nth-child(2) {
-    max-width: 26rem;
-  }
-  [class*="st-key-live-header"] [data-testid="stColumn"]:last-child {
-    flex: 1 1 11rem;
   }
   [class*="st-key-live-header"] [data-testid="stColumn"]:last-child [data-testid="stButton"] {
     display: flex;
