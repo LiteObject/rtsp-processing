@@ -40,6 +40,7 @@ from src.dashboard.theme import (
     status_icon,
 )
 from src.event_schema import (
+    ANIMAL_ALERT_STATUSES,
     NOTIFICATION_MUTED,
     NOTIFICATION_OUTSIDE_SCHEDULE,
     PERSON_ALERT_STATUSES,
@@ -534,26 +535,47 @@ def _live_alert_store() -> Optional[EventStore]:
     return store
 
 
+def _alert_text(latest: Optional[dict[str, Any]]) -> str:
+    """Dot text for a subject alert ("Person detected" / "Dog detected")."""
+    subject = str((latest or {}).get("subject_label") or "").strip()
+    if not subject or subject.casefold() == "person":
+        return "Person detected"
+    return f"{subject[:1].upper()}{subject[1:].casefold()} detected"
+
+
 def _alert_dot_html(camera_name: str) -> str:
     """Return the flashing alert dot for one camera, or an empty string.
 
     Rendered in its own polling fragment, separate from the MJPEG image,
-    so updating the dot never re-renders or reloads the stream.
+    so updating the dot never re-renders or reloads the stream. A fresh
+    person alert takes precedence over an animal one; otherwise the
+    newest qualifying subject within the hold window lights the dot.
     """
     store = _live_alert_store()
     if store is None:
         return ""
     try:
-        latest = store.latest_person_alert(
+        person = store.latest_person_alert(
             camera=camera_name, statuses=PERSON_ALERT_STATUSES)
+        if person_alert_active(person):
+            latest: Optional[dict[str, Any]] = dict(person)
+            latest["subject_label"] = "person"
+        else:
+            latest = store.latest_subject_alert(
+                camera=camera_name,
+                person_statuses=PERSON_ALERT_STATUSES,
+                animal_statuses=ANIMAL_ALERT_STATUSES,
+            )
     except Exception:  # store unavailable mid-poll: no dot, never break Live
         return ""
     if not person_alert_active(latest):
         return ""
+    text = _alert_text(latest)
+    escaped = html.escape(text, quote=True)
     return (
-        '<span class="atlas-alert-dot" role="status" '
-        'aria-label="Person detected">'
-        '<span class="atlas-alert-text">Person detected</span></span>'
+        f'<span class="atlas-alert-dot" role="status" '
+        f'aria-label="{escaped}">'
+        f'<span class="atlas-alert-text">{escaped}</span></span>'
     )
 
 
