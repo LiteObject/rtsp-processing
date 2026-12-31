@@ -27,9 +27,18 @@ class Config:
 
     # LLM Settings
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-    DEFAULT_LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai")
+    DEFAULT_LLM_PROVIDER = (
+        os.getenv("VISION_PROVIDER") or os.getenv("LLM_PROVIDER", "openai")).lower()
+    VISION_PROVIDER = DEFAULT_LLM_PROVIDER
     DEFAULT_LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
     LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
+
+    # Muse (Meta) vision settings; OpenAI-compatible chat completions.
+    MUSE_API_KEY = os.getenv("MUSE_API_KEY")
+    MUSE_MODEL = os.getenv("MUSE_MODEL", "muse-ember-1.1")
+    MUSE_BASE_URL = os.getenv(
+        "MUSE_BASE_URL", "https://api.meta.ai").rstrip("/")
+    MUSE_IMAGE_DETAIL = os.getenv("MUSE_IMAGE_DETAIL", "low").lower()
 
     # Storage Settings
     IMAGES_DIR = os.getenv("IMAGES_DIR", "images")
@@ -85,8 +94,15 @@ class Config:
         if not cls.GOOGLE_DEVICE_IP:
             errors.append("GOOGLE_DEVICE_IP is required")
 
+        if cls.DEFAULT_LLM_PROVIDER not in {"openai", "ollama", "muse"}:
+            errors.append(
+                "VISION_PROVIDER must be one of: openai, ollama, muse")
         if cls.DEFAULT_LLM_PROVIDER == "openai" and not cls.OPENAI_API_KEY:
             errors.append("OPENAI_API_KEY is required for OpenAI provider")
+        if cls.DEFAULT_LLM_PROVIDER == "muse" and not cls.MUSE_API_KEY:
+            errors.append("MUSE_API_KEY is required when VISION_PROVIDER=muse")
+        if cls.MUSE_IMAGE_DETAIL not in {"low", "high", "original", "auto"}:
+            errors.append("MUSE_IMAGE_DETAIL must be low, high, original, or auto")
 
         # Numeric range validation
         if not 0.0 <= cls.BROADCAST_VOLUME <= 1.0:

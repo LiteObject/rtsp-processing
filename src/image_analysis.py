@@ -96,10 +96,11 @@ async def analyze_image_async(
     if not provider:
         provider = Config.DEFAULT_LLM_PROVIDER
 
-    # Provider validation (for now only OpenAI is supported)
-    if provider.lower() != "openai":
+    # Provider validation
+    if provider.lower() not in {"openai", "ollama", "muse"}:
         raise ValueError(
-            "Only OpenAI provider supported for async image analysis")
+            "Unsupported provider for async image analysis; "
+            "use 'openai', 'ollama', or 'muse'")
 
     # Check if file exists
     if not os.path.exists(image_path):
@@ -112,12 +113,17 @@ async def analyze_image_async(
     prompt = get_prompt_from_schema(ImageAnalysisResult)
 
     # Get LLM using factory
-    llm = get_llm(provider)
+    llm = get_llm(provider, model=model, temperature=temperature,
+                  openai_api_key=openai_api_key)
+
+    image_block: Dict[str, Any] = {"url": data_url}
+    if provider.lower() == "muse":
+        image_block["detail"] = Config.MUSE_IMAGE_DETAIL
 
     # LangChain expects a list of HumanMessage objects with proper content structure
     lc_messages = [HumanMessage(content=[
         {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": data_url}}
+        {"type": "image_url", "image_url": image_block}
     ])]
 
     # Async invoke with retry logic
