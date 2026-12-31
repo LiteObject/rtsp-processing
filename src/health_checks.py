@@ -65,6 +65,37 @@ async def check_deepseek_api() -> bool:
         return False
 
 
+async def check_muse_api() -> bool:
+    """Probe the Muse model list endpoint (no tokens are spent)."""
+    if not Config.MUSE_API_KEY:
+        logging.warning("Muse API key not configured")
+        return False
+
+    base = (Config.MUSE_BASE_URL or "").rstrip("/")
+    if not base:
+        logging.warning("Muse base URL not configured")
+        return False
+
+    candidates = [f"{base}/models"]
+    if not base.endswith("/v1"):
+        candidates.append(f"{base}/v1/models")
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        headers = {"Authorization": f"Bearer {Config.MUSE_API_KEY}"}
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for url in candidates:
+                try:
+                    async with session.get(url, headers=headers) as response:
+                        if response.status == 200:
+                            return True
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    continue
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        logging.error("Muse API health check failed: %s", e)
+    return False
+
+
 async def check_llm_api() -> bool:
     """Check the vision provider selected by ``VISION_PROVIDER``."""
     provider = (Config.VISION_PROVIDER or "").strip().lower()
@@ -73,6 +104,8 @@ async def check_llm_api() -> bool:
         return await check_ollama_api()
     if provider == "deepseek":
         return await check_deepseek_api()
+    if provider == "muse":
+        return await check_muse_api()
     if provider == "openai":
         return await check_openai_api()
     logging.warning("Unknown vision provider: %s", provider or "<empty>")
