@@ -267,6 +267,11 @@ class Config:
     MUSE_BASE_URL = _env_str(
         "MUSE_BASE_URL", "https://api.meta.ai").rstrip("/")
     MUSE_IMAGE_DETAIL = _env_str("MUSE_IMAGE_DETAIL", "low").lower()
+    # Muse Ember budgets reasoning tokens inside max_tokens: a 200-token
+    # cap is spent entirely on reasoning and returns empty content
+    # (finish_reason=length). The floor below guarantees room to reason
+    # AND answer; retries escalate further before giving up.
+    MUSE_MIN_MAX_TOKENS = _env_int("MUSE_MIN_MAX_TOKENS", 1500)
     VISION_MAX_TOKENS = _env_int("VISION_MAX_TOKENS", 200)
     DESCRIPTION_MAX_CHARS = _env_int("DESCRIPTION_MAX_CHARS", 120)
 
@@ -479,6 +484,8 @@ class Config:
             errors.append("DESCRIPTION_MAX_CHARS must be between 16 and 500")
         if cls.VISION_MAX_TOKENS <= 0:
             errors.append("VISION_MAX_TOKENS must be positive")
+        if cls.MUSE_MIN_MAX_TOKENS < 256:
+            errors.append("MUSE_MIN_MAX_TOKENS must be at least 256")
         if cls.ANALYSIS_COOLDOWN_SECONDS < 0:
             errors.append("ANALYSIS_COOLDOWN_SECONDS must be non-negative")
         if cls.MAX_ANALYSES_PER_HOUR < 1:
