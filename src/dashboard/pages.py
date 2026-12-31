@@ -884,7 +884,9 @@ def health() -> None:
             ),
             ("Fallback", Config.VISION_FALLBACK_PROVIDER),
             ("Thinking", Config.DEEPSEEK_THINKING),
-            ("Image detail", Config.DEEPSEEK_IMAGE_DETAIL),
+            ("Image detail", Config.MUSE_IMAGE_DETAIL
+             if Config.VISION_PROVIDER == "muse"
+             else Config.DEEPSEEK_IMAGE_DETAIL),
         ]
     )
 

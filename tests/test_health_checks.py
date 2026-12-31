@@ -60,6 +60,26 @@ async def test_probe_exceptions_become_false_results(monkeypatch, configured):
 
 
 @pytest.mark.anyio
+async def test_muse_dispatch_uses_muse_probe(monkeypatch, configured):
+    called = []
+
+    async def fake_muse():
+        called.append("muse")
+        return True
+
+    monkeypatch.setattr(Config, "VISION_PROVIDER", "muse")
+    monkeypatch.setattr(health_checks, "check_muse_api", fake_muse)
+    assert await health_checks.check_llm_api() is True
+    assert called == ["muse"]
+
+
+@pytest.mark.anyio
+async def test_muse_probe_without_key_is_false(monkeypatch, configured):
+    monkeypatch.setattr(Config, "MUSE_API_KEY", None)
+    assert await health_checks.check_muse_api() is False
+
+
+@pytest.mark.anyio
 async def test_each_camera_gets_its_own_stream_probe(monkeypatch, configured):
     probed = []
 

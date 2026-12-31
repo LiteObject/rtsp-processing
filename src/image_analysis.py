@@ -2,8 +2,8 @@
 image_analysis.py
 
 Async vision analysis through the LangChain provider registry: OpenAI,
-DeepSeek, and Ollama share one code path, with a per-provider circuit breaker
-and an optional fallback provider.
+DeepSeek, Muse, and Ollama share one code path, with a per-provider circuit
+breaker and an optional fallback provider.
 """
 import asyncio
 import base64
@@ -272,6 +272,8 @@ def _vision_detail(provider: str, detail: Optional[str]) -> Optional[str]:
         return detail
     if provider == "deepseek":
         return Config.DEEPSEEK_IMAGE_DETAIL
+    if provider == "muse":
+        return Config.MUSE_IMAGE_DETAIL
     return "low"
 
 

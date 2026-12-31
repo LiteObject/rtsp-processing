@@ -114,6 +114,35 @@ def test_deepseek_requires_its_own_key(monkeypatch):
         get_llm(provider="deepseek")
 
 
+def test_muse_client_uses_base_url_and_default_model(monkeypatch):
+    """Muse uses ChatOpenAI with the configured base URL/model (no network)."""
+    from src.config import Config
+
+    monkeypatch.setenv("MUSE_API_KEY", "test-muse-key")
+    monkeypatch.setattr(Config, "MUSE_MODEL", "muse-ember-1.1")
+    monkeypatch.setattr(Config, "MUSE_BASE_URL", "https://api.meta.ai")
+
+    llm = get_llm(provider="muse", max_tokens=200)
+
+    assert llm.model_name == "muse-ember-1.1"
+    # Bare api.meta.ai host is normalized to the /v1 OpenAI-compatible base.
+    assert llm.openai_api_base == "https://api.meta.ai/v1"
+    assert llm.max_tokens == 200
+
+
+def test_muse_requires_its_own_key(monkeypatch):
+    monkeypatch.delenv("MUSE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="Muse API key"):
+        get_llm(provider="muse")
+
+
+def test_muse_provider_enum_resolves():
+    from src.llm_factory import normalize_provider, resolve_model
+
+    assert normalize_provider(LLMProvider.MUSE) == "muse"
+    assert resolve_model("muse", "muse-ember-1.1") == "muse-ember-1.1"
+
+
 def test_vision_allowlist_rejects_text_only_models():
     """
     Test that the model-level capability check rejects non-vision models.
@@ -122,6 +151,8 @@ def test_vision_allowlist_rejects_text_only_models():
 
     assert is_vision_capable("openai", "gpt-4o-mini")
     assert is_vision_capable("deepseek", "deepseek-flash")
+    assert is_vision_capable("muse", "muse-ember-1.1")
+    assert is_vision_capable("muse", "muse-ember-2.0")
     assert not is_vision_capable("deepseek", "deepseek-v4-pro")
     assert not is_vision_capable("ollama", "llama3")
     assert not is_vision_capable("unknown", "gpt-4o")

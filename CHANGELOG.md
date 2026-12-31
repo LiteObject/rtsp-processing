@@ -10,6 +10,11 @@ This release covers Phases 0–5 of the improvement plan.
 
 ### Added
 
+- **Muse Ember vision provider.** Set `VISION_PROVIDER=muse` with
+  `MUSE_API_KEY`, `MUSE_MODEL=muse-ember-1.1`, and
+  `MUSE_BASE_URL=https://api.meta.ai` (append `/v1` if Meta requires the
+  versioned path) to analyse person-gated frames through Meta's
+  OpenAI-compatible API instead of DeepSeek.
 - **Per-camera announcement settings and ROI editor.** Settings now has an
   **All cameras** defaults tab plus one tab per camera, covering the mute
   switch, direction-of-movement burst, announce-only ROI mode, Chromecast
