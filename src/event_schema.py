@@ -27,6 +27,11 @@ IMAGE_PATH_FIELD = "path"
 PERSON_CONFIRMED = "person_confirmed"
 PERSON_OUTSIDE_ROI = "person_outside_roi"
 PERSON_ALERT_STATUSES = frozenset({PERSON_CONFIRMED, PERSON_OUTSIDE_ROI})
+# Dot-only animal detections: the YOLO gate accepted an animal; no capture,
+# vision-LLM call, or announcement follows. Payload carries subject/method.
+ANIMAL_SUBJECT = "animal_subject"
+ANIMAL_ALERT_STATUSES = frozenset({ANIMAL_SUBJECT})
+SUBJECT_ALERT_STATUSES = PERSON_ALERT_STATUSES | ANIMAL_ALERT_STATUSES
 
 # Recorded as the notification status when Settings mute the announcement.
 NOTIFICATION_MUTED = "muted"

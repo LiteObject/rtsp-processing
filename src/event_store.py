@@ -314,6 +314,48 @@ class EventStore:
         row = self._connect().execute(query, params).fetchone()
         return _row_to_event(row) if row else None
 
+    def latest_subject_alert(self, camera: Optional[str] = None,
+                             person_statuses: Optional[Any] = None,
+                             animal_statuses: Optional[Any] = None,
+                             ) -> Optional[dict[str, Any]]:
+        """Return the newest qualifying subject alert for the Live dot.
+
+        A fresh person (vision-confirmed) takes precedence over an animal
+        when both are within reach; otherwise the newest of the two kinds
+        wins. The returned event gains a ``subject_label`` ("person" or
+        the animal name) for the dot text.
+        """
+        person = (self.latest_person_alert(camera=camera,
+                                           statuses=person_statuses)
+                  if person_statuses else None)
+        animal = (self.latest_person_alert(camera=camera,
+                                           statuses=animal_statuses)
+                  if animal_statuses else None)
+        chosen = None
+        if person is not None and animal is not None:
+            chosen = (person
+                      if (person.get("timestamp") or datetime.min)
+                      >= (animal.get("timestamp") or datetime.min)
+                      else animal)
+            # Person precedence when both are fresh is deliberate: the
+            # newest-person check above already picks the later event;
+            # equal timestamps keep the person.
+        elif person is not None:
+            chosen = person
+        elif animal is not None:
+            chosen = animal
+        if chosen is None:
+            return None
+        payload = chosen.get("data") or {}
+        subject = str(payload.get("subject") or "").strip().casefold()
+        if not subject:
+            subject = "person" if (
+                person_statuses and payload.get("status") in person_statuses
+            ) else "animal"
+        chosen = dict(chosen)
+        chosen["subject_label"] = subject
+        return chosen
+
     def cameras(self) -> list[str]:
         """Return the distinct camera names recorded in the store."""
         if not self._has_camera_column():

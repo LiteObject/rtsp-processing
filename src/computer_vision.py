@@ -6,12 +6,22 @@ This module provides computer vision utilities, including YOLOv8-based person de
 import logging
 import os
 import threading
+from dataclasses import dataclass
 
 from ultralytics import YOLO
 
 from .config import Config
 
 PERSON_CLASS_ID = 0  # COCO class index; also index 0 in person-only models
+PERSON_LABEL = "person"
+
+
+@dataclass(frozen=True)
+class LabeledBox:
+    """One YOLO box with its subject label ("person" or a COCO animal)."""
+
+    box: tuple[int, int, int, int]
+    label: str = PERSON_LABEL
 
 # Singleton YOLOv8 model loader
 
@@ -61,34 +71,52 @@ class YOLOv8ModelSingleton:
         return self._model
 
 
-def _predict_person_boxes(source, model_path: str | None) -> list[tuple[int, int, int, int]]:
-    """Run person-only inference and return ``(x1, y1, x2, y2)`` boxes.
+def _predict_subject_boxes(source, model_path: str | None) -> list[LabeledBox]:
+    """Run ONE inference pass for persons plus enabled animals.
 
-    ``classes`` filters inside NMS instead of after it, so the other 79 COCO
+    ``classes`` filters inside NMS instead of after it, so the other COCO
     classes cost nothing, and ``verbose=False`` keeps Ultralytics' per-frame
-    console output out of the rotating log.
+    console output out of the rotating log. Each kept box carries its
+    subject label so the service can route animals dot-only without a
+    second pass.
     """
     model = YOLOv8ModelSingleton(model_path or Config.YOLO_MODEL_PATH).model
+    allowed_ids = Config.yolo_subject_classes()
+    allowed_names = {PERSON_LABEL} | set(Config.yolo_animal_classes())
     results = model.predict(
         source,
-        classes=[PERSON_CLASS_ID],
+        classes=allowed_ids,
         conf=Config.YOLO_CONF,
         iou=Config.YOLO_IOU,
         imgsz=Config.YOLO_IMGSZ,
         max_det=Config.YOLO_MAX_DET,
         verbose=False,
     )
-    boxes: list[tuple[int, int, int, int]] = []
+    boxes: list[LabeledBox] = []
     for result in results:
         names = getattr(result, "names", None) or model.names
         for box in result.boxes:
             class_id = int(box.cls[0])
             # Custom weights may not share COCO's index, so confirm by name.
-            if names.get(class_id) != "person":
+            label = names.get(class_id)
+            if label not in allowed_names:
                 continue
             x1, y1, x2, y2 = (int(value) for value in box.xyxy[0])
-            boxes.append((x1, y1, x2, y2))
+            boxes.append(LabeledBox(box=(x1, y1, x2, y2), label=str(label)))
     return boxes
+
+
+def _predict_person_boxes(source, model_path: str | None) -> list[tuple[int, int, int, int]]:
+    """Person boxes only (backward-compatible plain-tuple shape)."""
+    return [
+        item.box for item in _predict_subject_boxes(source, model_path)
+        if item.label == PERSON_LABEL
+    ]
+
+
+def subject_boxes_yolov8_frame(frame, model_path: str | None = None) -> list[LabeledBox]:
+    """Return labeled person/animal boxes from one YOLO pass over ``frame``."""
+    return _predict_subject_boxes(frame, model_path)
 
 
 def person_boxes_yolov8_frame(frame, model_path: str | None = None) -> list[tuple[int, int, int, int]]:

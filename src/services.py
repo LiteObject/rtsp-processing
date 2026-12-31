@@ -11,9 +11,10 @@ from typing import Any, Callable, Dict, Optional
 
 from . import motion, runtime_settings
 from .config import Config
-from .computer_vision import person_boxes_yolov8_frame
+from .computer_vision import PERSON_LABEL, LabeledBox, subject_boxes_yolov8_frame
 from .event_broadcaster import broadcaster
 from .event_schema import (
+    ANIMAL_SUBJECT,
     AnalysisEvent,
     AnalysisSkippedEvent,
     DetectionEvent,
@@ -43,11 +44,30 @@ def _frame_shape(frame) -> tuple[int, int] | None:
     return int(shape[0]), int(shape[1])
 
 
-def _detection_boxes(detection) -> list[tuple[int, int, int, int]]:
-    """Normalize a detector result into person boxes."""
+def _normalize_subjects(detection) -> list[LabeledBox]:
+    """Normalize any detector result into labeled boxes.
+
+    Legacy plain-box fakes and boolean detectors count as persons; labeled
+    detectors keep their subject labels.
+    """
     if isinstance(detection, bool):
-        return [(0, 0, 1, 1)] if detection else []
-    return list(detection or [])
+        return [LabeledBox(box=(0, 0, 1, 1))] if detection else []
+    subjects: list[LabeledBox] = []
+    for item in detection or []:
+        if isinstance(item, LabeledBox):
+            subjects.append(item)
+        elif isinstance(item, (tuple, list)) and len(item) == 2 and \
+                isinstance(item[0], (tuple, list)) and isinstance(item[1], str):
+            subjects.append(LabeledBox(
+                box=tuple(int(v) for v in item[0]), label=item[1].strip().casefold()))
+        else:
+            subjects.append(LabeledBox(box=tuple(int(v) for v in item)))
+    return subjects
+
+
+def _detection_boxes(detection) -> list[tuple[int, int, int, int]]:
+    """Normalize a detector result into plain boxes (motion burst path)."""
+    return [subject.box for subject in _normalize_subjects(detection)]
 
 
 def _feet_in_roi(boxes, frame_shape, roi) -> bool:
@@ -242,7 +262,7 @@ class AsyncRTSPProcessingService:
         )
         self._event_sink = event_sink or broadcaster
         self._close_dispatcher = close_dispatcher
-        self._detector = detector or person_boxes_yolov8_frame
+        self._detector = detector or subject_boxes_yolov8_frame
         self._analyzer = analyzer or analyze_image_async
         # Returns (frame, sequence) from the live stream for the motion burst.
         self._frame_source = frame_source
@@ -250,6 +270,10 @@ class AsyncRTSPProcessingService:
         self._announce_only = False
         self._announce_roi: tuple = ()
         self._gate = PersonGate()
+        # Dot-only animal path: its own persistence window (no person
+        # min-height rule) and its own event-throttle timestamps.
+        self._animal_gate = PersonGate()
+        self._animal_event_at: dict[str, float] = {}
         self._refresh_roi_policy()
         self._door_roi = parse_roi(self.config.MOTION_DOOR_ROI,
                                    "MOTION_DOOR_ROI")
@@ -362,6 +386,38 @@ class AsyncRTSPProcessingService:
             output_tokens=result.get("output_tokens"),
         )
 
+    # One dot-only animal event per camera+label per interval: safely
+    # under the dashboard's 15s hold, so a stationary animal keeps the
+    # dot fresh without an event per processed frame.
+    ANIMAL_EVENT_INTERVAL_SECONDS = 5.0
+
+    def _maybe_emit_animal(self, subjects, frame_shape, frame_id) -> None:
+        """Emit throttled dot-only events for gate-accepted animals.
+
+        No image is saved, the vision analyzer is never called, and the
+        notification dispatcher is never touched.
+        """
+        animals = [s for s in subjects if s.label != PERSON_LABEL]
+        decision = self._animal_gate.observe(
+            [s.box for s in animals], frame_shape)
+        if not decision.passed:
+            return
+        now = time.monotonic()
+        for label in sorted({s.label for s in animals}):
+            last = self._animal_event_at.get(label)
+            if last is not None and now - last < self.ANIMAL_EVENT_INTERVAL_SECONDS:
+                continue
+            self._animal_event_at[label] = now
+            self._emit(
+                EventType.DETECTION,
+                {
+                    "status": ANIMAL_SUBJECT,
+                    "subject": label,
+                    "method": "yolo",
+                },
+                frame_id,
+            )
+
     def _refresh_roi_policy(self) -> None:
         """Apply dashboard ROI edits without a restart.
 
@@ -387,6 +443,13 @@ class AsyncRTSPProcessingService:
         self._announce_roi = roi if announce_only else ()
         self._gate = PersonGate(
             min_height_ratio=self.config.YOLO_MIN_BOX_HEIGHT,
+            roi=() if announce_only else roi,
+            min_hits=self.config.YOLO_MIN_HITS,
+            window=self.config.YOLO_HIT_WINDOW,
+        )
+        # Animals keep the ROI test but never the person min-height rule.
+        self._animal_gate = PersonGate(
+            min_height_ratio=0.0,
             roi=() if announce_only else roi,
             min_hits=self.config.YOLO_MIN_HITS,
             window=self.config.YOLO_HIT_WINDOW,
@@ -427,19 +490,25 @@ class AsyncRTSPProcessingService:
 
         try:
             self._refresh_roi_policy()
-            # Quick person detection with YOLOv8 (offloaded so the loop stays free)
+            # Quick detection with YOLOv8 (offloaded so the loop stays free):
+            # one pass yields persons plus dot-only animals.
             detection = await asyncio.to_thread(
                 self._detector, frame, self.config.YOLO_MODEL_PATH)
+            subjects = _normalize_subjects(detection)
+            shape = _frame_shape(frame)
+            self._maybe_emit_animal(subjects, shape, frame_id)
+            person_boxes = [s.box for s in subjects
+                            if s.label == PERSON_LABEL]
             if isinstance(detection, bool):
                 # A boolean detector reports no geometry, so skip ROI/size tests.
-                raw_boxes = [(0, 0, 1, 1)] if detection else []
-                decision = self._gate.observe(raw_boxes, None)
+                decision = self._gate.observe(person_boxes, None)
             else:
-                decision = self._gate.observe(
-                    detection or [], _frame_shape(frame))
+                decision = self._gate.observe(person_boxes, shape)
 
             if not decision.passed:
-                log.info("No person detected (YOLOv8: %s)", decision.reason)
+                if person_boxes:
+                    log.info("No qualifying person detected (YOLOv8: %s)",
+                             decision.reason)
                 self._emit(
                     EventType.DETECTION,
                     DetectionEvent(status="no_person", method="YOLO",
