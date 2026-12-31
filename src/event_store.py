@@ -288,6 +288,32 @@ class EventStore:
         rows = self._connect().execute(query, params).fetchall()
         return [_row_to_event(row) for row in rows]
 
+    def latest_person_alert(self, camera: Optional[str] = None,
+                            statuses: Optional[Any] = None) -> Optional[dict[str, Any]]:
+        """Return the newest gate-accepted person detection event.
+
+        Gate-accepted means the vision model confirmed a person (the
+        detection statuses in ``statuses``); this is pre-notification, so
+        muted/outside-schedule announcements still count. ``None`` matches
+        any camera, matching the legacy rows without a camera column.
+        """
+        if not statuses:
+            return None
+        placeholders = ",".join("?" for _ in statuses)
+        query = (
+            "SELECT * FROM events WHERE type = 'detection'"
+            f" AND status IN ({placeholders})"
+        )
+        params: list[Any] = list(statuses)
+        if camera:
+            if not self._has_camera_column():
+                return None
+            query += " AND camera = ?"
+            params.append(camera)
+        query += " ORDER BY id DESC LIMIT 1"
+        row = self._connect().execute(query, params).fetchone()
+        return _row_to_event(row) if row else None
+
     def cameras(self) -> list[str]:
         """Return the distinct camera names recorded in the store."""
         if not self._has_camera_column():
