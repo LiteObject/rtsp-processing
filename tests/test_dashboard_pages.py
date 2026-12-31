@@ -213,7 +213,45 @@ def test_live_columns_script_bridges_localstorage():
     assert "const CURRENT = 3;" in script
     assert "__rtspLiveColumnsBound" in script
 
-    # The Refresh button restarts the preview streams (not just the text).
+
+def test_live_refresh_restarts_streams(dashboard_env, monkeypatch):
+    """The Refresh button restarts the preview streams (not just the text)."""
+    from src.dashboard import live as live_preview
+
+    class StubReader:
+        name = "stub"
+
+        def stats(self):
+            return {
+                "sequence": 1,
+                "connected": True,
+                "last_error": None,
+            }
+
+    class StubHub:
+        port = 8765
+
+        def __init__(self):
+            self.restarted = False
+
+        def ensure(self, cameras):
+            return {camera.name: StubReader() for camera in cameras}
+
+        def restart(self, cameras):
+            self.restarted = True
+            return self.ensure(cameras)
+
+        def stream_url(self, origin, name):
+            return f"{origin}/stream/{name}?key=stub-key"
+
+        def stop(self):
+            pass
+
+    hub = StubHub()
+    monkeypatch.setattr(live_preview, "get_hub", lambda: hub)
+
+    at = _run_page("live", dashboard_env)
+    assert not at.exception
     refresh = next(widget for widget in at.button if widget.label == "Refresh")
     refresh.click().run()
     assert not at.exception
