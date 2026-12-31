@@ -9,6 +9,12 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from src.config import Config
+from src.dashboard.pages import (
+    LIVE_COLUMNS_DEFAULT,
+    LIVE_COLUMNS_STORAGE_KEY,
+    live_columns_script,
+    parse_stored_columns,
+)
 from src.event_store import EventStore
 
 
@@ -159,14 +165,45 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     assert "Live per row:" not in markdown
     assert not at.toggle
     assert "atlas-live-grid" in markdown
-    assert 'data-columns="2"' in markdown
+    assert 'data-columns="3"' in markdown
 
     layout = next(widget for widget in at.radio if widget.label == "Live per row")
     assert layout.options == ["1 in a row", "2 in a row", "3 in a row"]
-    assert layout.value == 2
-    layout.set_value(3).run()
+    assert layout.value == 3
+    layout.set_value(2).run()
     assert not at.exception
-    assert at.session_state["live_columns_per_row"] == 3
+    assert at.session_state["live_columns_per_row"] == 2
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 3),
+        ("", 3),
+        ("1", 1),
+        ("2", 2),
+        ("3", 3),
+        (" 2 ", 2),
+        (2, 2),
+        ("0", 3),
+        ("4", 3),
+        ("banana", 3),
+        ("2.5", 3),
+    ],
+)
+def test_parse_stored_columns_falls_back_to_default(raw, expected):
+    assert LIVE_COLUMNS_DEFAULT == 3
+    assert parse_stored_columns(raw) == expected
+
+
+def test_live_columns_script_bridges_localstorage():
+    script = live_columns_script(3)
+    assert LIVE_COLUMNS_STORAGE_KEY in script
+    assert "window.parent.localStorage.getItem" in script
+    assert "window.parent.localStorage.setItem" in script
+    assert "const FALLBACK = 3;" in script
+    assert "const CURRENT = 3;" in script
+    assert "__rtspLiveColumnsBound" in script
 
 
 def test_settings_offers_live_notification_controls(dashboard_env):

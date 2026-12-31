@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import altair as alt
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src import health_checks, runtime_settings
 from src.config import Config
@@ -45,6 +46,83 @@ from src.notification_dispatcher import NotificationDispatcher
 
 REFRESH_SECONDS = "2s"
 DEFAULT_PAGE_SIZE = 50
+
+LIVE_COLUMNS_KEY = "live_columns_per_row"
+LIVE_COLUMNS_STORAGE_KEY = "rtsp-live-columns-per-row"
+LIVE_COLUMNS_OPTIONS = (1, 2, 3)
+LIVE_COLUMNS_DEFAULT = 3
+
+
+def parse_stored_columns(value: Any) -> int:
+    """Return a valid stored column count, falling back to the default (3)."""
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return LIVE_COLUMNS_DEFAULT
+    return parsed if parsed in LIVE_COLUMNS_OPTIONS else LIVE_COLUMNS_DEFAULT
+
+
+def live_columns_script(current: int) -> str:
+    """JS bridge keeping the radio and localStorage in sync.
+
+    The component runs in an iframe whose parent is the Streamlit app, so
+    localStorage must be touched via ``window.parent``. On load it restores
+    the stored value into the radio (clicking the matching option only when
+    it differs, guarded so it fires once per page load); whenever the radio
+    selection changes it writes the new value back. Invalid stored values
+    fall back to 3.
+    """
+    options_js = ", ".join(str(option) for option in LIVE_COLUMNS_OPTIONS)
+    return f"""
+    <script>
+    (function () {{
+      const KEY = {json.dumps(LIVE_COLUMNS_STORAGE_KEY)};
+      const VALID = new Set([{options_js}]);
+      const FALLBACK = {LIVE_COLUMNS_DEFAULT};
+      const CURRENT = {int(current)};
+      const parentDoc = window.parent.document;
+      function parseStored(raw) {{
+        const n = parseInt(raw, 10);
+        return VALID.has(n) ? n : FALLBACK;
+      }}
+      function radioInputs() {{
+        return Array.from(parentDoc.querySelectorAll(
+          'input[name="Live per row"], input[type="radio"]'));
+      }}
+      function selectOption(value) {{
+        const inputs = radioInputs().filter(
+          (el) => !el.disabled && VALID.has(parseInt(el.value, 10)));
+        if (!inputs.length) return false;
+        const target = inputs.find((el) => parseInt(el.value, 10) === value)
+          || inputs.find((el) => parseInt(el.value, 10) === FALLBACK)
+          || inputs[inputs.length - 1];
+        if (parseInt(target.value, 10) !== value && !target.checked) {{
+          target.click();
+        }}
+        return true;
+      }}
+      try {{
+        const stored = parseStored(window.parent.localStorage.getItem(KEY));
+        window.parent.localStorage.setItem(KEY, String(stored));
+        if (stored !== CURRENT) {{
+          selectOption(stored);
+        }}
+      }} catch (e) {{}}
+      if (!window.parent.__rtspLiveColumnsBound) {{
+        window.parent.__rtspLiveColumnsBound = true;
+        parentDoc.addEventListener("change", (event) => {{
+          const el = event.target;
+          if (!el || el.type !== "radio") return;
+          const n = parseInt(el.value, 10);
+          if (!VALID.has(n)) return;
+          try {{
+            window.parent.localStorage.setItem(KEY, String(n));
+          }} catch (e) {{}}
+        }}, true);
+      }}
+    }})();
+    </script>
+    """
 
 EVENT_TYPES = [
     "all",
@@ -435,7 +513,7 @@ def live() -> None:
         return
 
     preview = live_preview.get_hub()
-    st.session_state.setdefault("live_columns_per_row", 2)
+    st.session_state.setdefault(LIVE_COLUMNS_KEY, LIVE_COLUMNS_DEFAULT)
     # The "Live" title and the "N in a row" options stack in the left
     # column (the radio's own label is collapsed; its tooltip carries the
     # meaning), with the refresh button on the same row at the right edge
@@ -478,6 +556,11 @@ def live() -> None:
     st.markdown(
         f'<div class="atlas-live-grid" data-columns="{columns_per_row}">{cells}</div>',
         unsafe_allow_html=True,
+    )
+    components.html(
+        live_columns_script(columns_per_row),
+        height=0,
+        width=0,
     )
 
     st.markdown(
