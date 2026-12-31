@@ -7,6 +7,7 @@ status icons in `st.dataframe` match the sidebar icon set.
 from functools import lru_cache
 
 STATUS_TONES: dict[str, tuple[str, str]] = {
+    "animal_subject": ("pets", "info"),
     "person_confirmed": ("check_circle", "ok"),
     "person_not_confirmed": ("visibility_off", "warn"),
     "person_outside_roi": ("visibility_off", "muted"),

@@ -309,6 +309,79 @@ def test_live_page_shows_alert_dot_only_for_fresh_camera(
     assert 'data-alert-camera="cam-back"' in markdown
 
 
+def _seed_animal_alert(dashboard_env, camera="cam-front", age_seconds=3,
+                       subject="dog"):
+    from datetime import timedelta
+
+    from src.event_store import EventStore
+
+    store = EventStore(str(dashboard_env / "events.db")).initialize()
+    try:
+        store.append({
+            "timestamp": datetime.now() - timedelta(seconds=age_seconds),
+            "type": "detection",
+            "camera": camera,
+            "data": {"status": "animal_subject", "subject": subject,
+                     "method": "yolo"},
+        })
+    finally:
+        store.close()
+
+
+def test_live_page_shows_animal_dot_text(dashboard_env, monkeypatch):
+    _two_cameras(monkeypatch)
+    _seed_animal_alert(dashboard_env)
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    markdown = "\n".join(block.value for block in at.markdown)
+    assert '<span class="atlas-alert-dot"' in markdown
+    assert "Dog detected" in markdown
+    assert 'aria-label="Dog detected"' in markdown
+
+
+def test_live_page_animal_dot_expires_after_hold(dashboard_env, monkeypatch):
+    _two_cameras(monkeypatch)
+    _seed_animal_alert(dashboard_env, age_seconds=120)
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    markdown = "\n".join(block.value for block in at.markdown)
+    assert '<span class="atlas-alert-dot"' not in markdown
+
+
+def test_latest_subject_alert_labels_and_person_precedence(dashboard_env):
+    from src.event_schema import ANIMAL_ALERT_STATUSES, PERSON_ALERT_STATUSES
+    from src.event_store import EventStore
+
+    _seed_animal_alert(dashboard_env, age_seconds=2)
+    _seed_alert_store(dashboard_env, front_age_seconds=4)
+    store = EventStore(str(dashboard_env / "events.db")).initialize()
+    try:
+        subject = store.latest_subject_alert(
+            camera="cam-front",
+            person_statuses=PERSON_ALERT_STATUSES,
+            animal_statuses=ANIMAL_ALERT_STATUSES,
+        )
+        animal_only = store.latest_subject_alert(
+            camera="cam-front",
+            person_statuses=frozenset(),
+            animal_statuses=ANIMAL_ALERT_STATUSES,
+        )
+    finally:
+        store.close()
+
+    # The later animal (2s) beats the older person (4s) in the raw query;
+    # the dashboard helper still prefers a fresh person (tested via page).
+    assert subject is not None
+    assert animal_only is not None
+    assert animal_only["subject_label"] == "dog"
+
+
 def test_live_alert_rerun_does_not_change_stream_urls(dashboard_env, monkeypatch):
     """Fragment polls must never re-render the MJPEG image/src."""
     _two_cameras(monkeypatch)

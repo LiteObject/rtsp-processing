@@ -78,6 +78,7 @@ def configured(monkeypatch, tmp_path):
         "MOTION_BURST_INTERVAL": 0.4,
         "MOTION_MIN_CHANGE": 0.08,
         "MOTION_DOOR_ROI": "",
+        "YOLO_ANIMAL_CLASSES_RAW": None,
         "LLM_TIMEOUT": 5,
         "MAX_RETRIES": 1,
         "RETRY_DELAY": 0.0,

@@ -281,6 +281,31 @@ def test_persistence_window_must_cover_min_hits(configured, monkeypatch):
                for e in Config.validation_errors())
 
 
+def test_yolo_animal_classes_default_blank_and_subset(configured, monkeypatch):
+    from src.config import parse_yolo_animal_classes
+
+    default, errors = parse_yolo_animal_classes(None)
+    assert "dog" in default and "bird" in default and errors == []
+    assert parse_yolo_animal_classes("") == ((), [])
+    assert parse_yolo_animal_classes("dog, cat") == (("dog", "cat"), [])
+    names, errors = parse_yolo_animal_classes("dog,dragon")
+    assert names == ("dog",)
+    assert any("unknown animal" in e for e in errors)
+
+    monkeypatch.setattr(Config, "YOLO_ANIMAL_CLASSES_RAW", "dog,dragon")
+    assert Config.yolo_animal_classes() == ("dog",)
+    assert any("unknown animal" in e for e in Config.validation_errors())
+    assert Config.yolo_subject_classes()[0] == 0
+    assert 16 in Config.yolo_subject_classes()  # dog
+    assert 14 not in Config.yolo_subject_classes()  # bird disabled here
+
+
+def test_yolo_animal_classes_blank_disables_subjects(configured, monkeypatch):
+    monkeypatch.setattr(Config, "YOLO_ANIMAL_CLASSES_RAW", "")
+    assert Config.yolo_animal_classes() == ()
+    assert Config.yolo_subject_classes() == [0]
+
+
 def test_mask_url_hides_the_password():
     from src.app import mask_url
 

@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 import streamlit as st
 
 STATUS_STYLES = {
+    "animal_subject": ("info", "Animal detected"),
     "person_confirmed": ("ok", "Person confirmed"),
     "person_not_confirmed": ("warn", "No person"),
     "person_outside_roi": ("muted", "Outside ROI"),
@@ -37,6 +38,7 @@ STATUS_STYLES = {
 }
 
 STATUS_ICONS = {
+    "animal_subject": "pets",
     "person_confirmed": "check_circle",
     "person_not_confirmed": "visibility_off",
     "person_outside_roi": "visibility_off",

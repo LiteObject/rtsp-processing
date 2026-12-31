@@ -163,6 +163,146 @@ async def test_announce_only_roi_still_announces_inside_the_roi(
 
 
 @pytest.mark.anyio
+async def test_animal_only_frame_is_dot_only_no_llm_no_notify_no_image(
+        service, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    processing, recorder = service
+    calls = {"analyzer": 0}
+
+    async def forbidden_analyzer(*args, **kwargs):
+        calls["analyzer"] += 1
+        return {"status": "person", "announcement": "should not happen"}
+
+    monkeypatch.setattr(processing, "_analyzer", forbidden_analyzer)
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [LabeledBox(box=(10, 60, 30, 90), label="dog")])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is False
+    await processing.drain_notifications()
+
+    assert calls["analyzer"] == 0
+    assert processing.dispatcher.messages == []
+    assert not _events_of(recorder, "image")
+    assert not _events_of(recorder, "analysis")
+    animals = _events_of(recorder, "detection", "animal_subject")
+    assert animals and animals[-1]["subject"] == "dog"
+    assert animals[-1]["method"] == "yolo"
+
+
+@pytest.mark.anyio
+async def test_small_animal_passes_without_person_min_height(
+        configured, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    # 2px-tall box: below the person min-height floor, fine for an animal.
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [LabeledBox(box=(10, 10, 12, 12), label="cat")])
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is False
+    assert _events_of(recorder, "detection", "animal_subject")
+
+
+@pytest.mark.anyio
+async def test_animal_outside_roi_is_rejected(configured, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    monkeypatch.setattr(Config, "YOLO_ROI", "0.0,0.7;1.0,0.7;1.0,1.0;0.0,1.0")
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [LabeledBox(box=(10, 10, 30, 40), label="dog")])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is False
+    assert not _events_of(recorder, "detection", "animal_subject")
+
+
+@pytest.mark.anyio
+async def test_animal_persistence_and_event_throttle(configured, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    monkeypatch.setattr(Config, "YOLO_MIN_HITS", 2)
+    monkeypatch.setattr(Config, "YOLO_HIT_WINDOW", 3)
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [LabeledBox(box=(10, 60, 30, 90), label="dog")])
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    await processing.process_frame_async(frame)
+    assert not _events_of(recorder, "detection", "animal_subject"), (
+        "first hit must wait for persistence")
+    await processing.process_frame_async(frame)
+    assert len(_events_of(recorder, "detection", "animal_subject")) == 1
+    # Immediate repeats are throttled well under the 15s dashboard hold.
+    await processing.process_frame_async(frame)
+    await processing.process_frame_async(frame)
+    assert len(_events_of(recorder, "detection", "animal_subject")) == 1
+
+
+@pytest.mark.anyio
+async def test_mixed_person_and_animal_runs_person_pipeline_once(
+        service, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    processing, recorder = service
+    calls = {"analyzer": 0}
+
+    async def person(*args, **kwargs):
+        calls["analyzer"] += 1
+        return {"person_present": True, "status": "person",
+                "announcement": "A person at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [
+            LabeledBox(box=(10, 10, 30, 90), label="person"),
+            LabeledBox(box=(50, 60, 70, 90), label="dog"),
+        ])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+
+    assert calls["analyzer"] == 1
+    assert len(processing.dispatcher.messages) == 1
+    assert _events_of(recorder, "detection", "person_confirmed")
+    assert _events_of(recorder, "detection", "animal_subject")
+
+
+@pytest.mark.anyio
+async def test_legacy_plain_box_detector_still_counts_as_person(
+        service, monkeypatch):
+    processing, recorder = service
+
+    async def person(*args, **kwargs):
+        return {"person_present": True, "status": "person",
+                "announcement": "A person at the door."}
+
+    monkeypatch.setattr(processing, "_analyzer", person)
+    monkeypatch.setattr(
+        processing, "_detector", lambda *a, **k: [(10, 10, 30, 90)])
+
+    assert await processing.process_frame_async(
+        np.zeros((100, 100, 3), dtype=np.uint8)) is True
+    await processing.drain_notifications()
+    assert _events_of(recorder, "detection", "person_confirmed")
+    assert not _events_of(recorder, "detection", "animal_subject")
+
+
+@pytest.mark.anyio
 async def test_analysis_error_keeps_image(service, monkeypatch):
     processing, recorder = service
     monkeypatch.setattr(processing, "_detector", lambda *a, **k: True)

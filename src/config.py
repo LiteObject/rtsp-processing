@@ -68,6 +68,49 @@ DEFAULT_SINGLE_CAMERA_NAME = "default"
 DEFAULT_MESSAGE_TEMPLATE = "Person detected: {desc}"
 # Only applied when the template is still the built-in default.
 MULTI_CAMERA_MESSAGE_TEMPLATE = "Person detected at {camera}: {desc}"
+# COCO animal classes the single YOLO pass may report for the dot-only
+# Live alert (class id -> name). Persons (0) are always included.
+YOLO_ANIMAL_CLASS_IDS = {
+    14: "bird",
+    15: "cat",
+    16: "dog",
+    17: "horse",
+    18: "sheep",
+    19: "cow",
+    20: "elephant",
+    21: "bear",
+    22: "zebra",
+    23: "giraffe",
+}
+YOLO_ANIMAL_NAMES = frozenset(YOLO_ANIMAL_CLASS_IDS.values())
+YOLO_DEFAULT_ANIMAL_CLASSES = ",".join(YOLO_ANIMAL_CLASS_IDS.values())
+
+
+def parse_yolo_animal_classes(
+    raw: str | None,
+) -> tuple[tuple[str, ...], list[str]]:
+    """Parse YOLO_ANIMAL_CLASSES into validated animal names.
+
+    ``None`` (unset) yields the default set; a blank string disables
+    animals. Unknown names are reported as errors and excluded.
+    """
+    if raw is None:
+        return tuple(YOLO_ANIMAL_CLASS_IDS.values()), []
+    names: list[str] = []
+    errors: list[str] = []
+    for chunk in raw.split(","):
+        name = chunk.strip().casefold()
+        if not name:
+            continue
+        if name == "person":
+            continue
+        if name not in YOLO_ANIMAL_NAMES:
+            errors.append(
+                f"YOLO_ANIMAL_CLASSES contains unknown animal {name!r}")
+            continue
+        if name not in names:
+            names.append(name)
+    return tuple(names), errors
 
 
 @dataclass(frozen=True)
@@ -268,6 +311,17 @@ class Config:
     # Require a hit in N of the last M frames; 1 announces the first hit.
     YOLO_MIN_HITS = _env_int("YOLO_MIN_HITS", 1)
     YOLO_HIT_WINDOW = _env_int("YOLO_HIT_WINDOW", 3)
+    # COCO animal classes detected in the same single YOLO pass for the
+    # dot-only Live alert. Comma-separated names; blank disables animals.
+    # Unset uses the default (all COCO animals). ``_env_optional_str`` maps
+    # both unset and blank to None, so blank-vs-unset is resolved by also
+    # checking the raw environment: an explicitly present blank disables.
+    _YOLO_ANIMAL_ENV_PRESENT = "YOLO_ANIMAL_CLASSES" in os.environ
+    YOLO_ANIMAL_CLASSES_RAW: str | None = (
+        (os.getenv("YOLO_ANIMAL_CLASSES") or "").strip()
+        if _YOLO_ANIMAL_ENV_PRESENT else None
+    )
+    YOLO_ANIMAL_CLASSES = YOLO_ANIMAL_CLASSES_RAW or ""
 
     # Burst motion. CAPTURE_INTERVAL is too sparse to see walking direction, so
     # a detection can trigger this sub-second burst of extra YOLO passes. The
@@ -491,6 +545,9 @@ class Config:
             errors.append("YOLO_MIN_HITS must be at least 1")
         if cls.YOLO_HIT_WINDOW < cls.YOLO_MIN_HITS:
             errors.append("YOLO_HIT_WINDOW must be >= YOLO_MIN_HITS")
+        _animal_names, animal_errors = parse_yolo_animal_classes(
+            getattr(cls, "YOLO_ANIMAL_CLASSES_RAW", None))
+        errors.extend(animal_errors)
 
         if not 2 <= cls.MOTION_BURST_FRAMES <= 10:
             errors.append("MOTION_BURST_FRAMES must be between 2 and 10")
@@ -522,6 +579,22 @@ class Config:
         # YOLO weights are not validated here: Ultralytics downloads known model
         # names on first use, and a bad path is reported by the loader.
         return errors
+
+    @classmethod
+    def yolo_animal_classes(cls) -> tuple[str, ...]:
+        """Enabled COCO animal names for the dot-only Live alert."""
+        names, _errors = parse_yolo_animal_classes(
+            getattr(cls, "YOLO_ANIMAL_CLASSES_RAW", None))
+        return names
+
+    @classmethod
+    def yolo_subject_classes(cls) -> list[int]:
+        """COCO class ids for one YOLO pass: person plus enabled animals."""
+        enabled = set(cls.yolo_animal_classes())
+        return [0] + [
+            class_id for class_id, name in YOLO_ANIMAL_CLASS_IDS.items()
+            if name in enabled
+        ]
 
     @classmethod
     def validate(cls) -> None:
