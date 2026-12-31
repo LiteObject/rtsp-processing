@@ -375,16 +375,13 @@ def overview() -> None:
         st.info("The event database is not available yet, so charts are empty.")
 
 
-def _preview_panel(name: str, reader: Any, src: str) -> str:
-    """Return one camera's status and MJPEG image as a grid cell.
+def _preview_head(name: str, reader: Any) -> str:
+    """Return one camera's status caption (name, icon, frame count).
 
-    The cell is plain HTML so the Live page can lay every feed out in one
-    responsive CSS grid (see ``.atlas-live-grid`` in the theme) instead of
-    Streamlit columns, which never wrap. The name, status icon, and frame
-    count sit in a small caption line above the feed, outside the image,
-    so the camera's own timestamp overlay stays readable. The stream is
-    always embedded: the endpoint waits for frames, so the image starts
-    on its own when a camera connects or reconnects.
+    The caption sits in a small line above the feed, outside the image,
+    so the camera's own timestamp overlay stays readable. It is rendered
+    by a polling fragment (see ``live``) so it tracks reconnects and the
+    frame count without ever touching the stream itself.
     """
     stats = reader.stats() if reader is not None else {}
     connected = bool(stats.get("connected"))
@@ -399,15 +396,25 @@ def _preview_panel(name: str, reader: Any, src: str) -> str:
     if stats.get("last_error"):
         meta += f" · {stats['last_error']}"
     return (
-        '<figure class="atlas-live-cell">'
         '<figcaption class="atlas-live-head">'
         f'<span class="atlas-live-name">{html.escape(name)}</span>'
         f"{status_icon(state)}"
         f'<span class="atlas-live-meta">{html.escape(meta)}</span>'
         "</figcaption>"
+    )
+
+
+def _preview_image(name: str, src: str) -> str:
+    """Return one camera's MJPEG image tag.
+
+    The stream is always embedded: the endpoint waits for frames, so the
+    image starts on its own when a camera connects or reconnects. It is
+    rendered once, outside the caption fragment, so polling the status
+    never restarts the stream.
+    """
+    return (
         f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
         f'src="{html.escape(src, quote=True)}">'
-        "</figure>"
     )
 
 
@@ -468,22 +475,33 @@ def live() -> None:
     readers = preview.restart(cameras) if restart else preview.ensure(cameras)
     _wait_for_frames(readers)
     origin = live_preview.origin_from_host(live_preview.request_host(), preview.port)
-    # One HTML grid for every feed: the chosen column count is the desktop
-    # layout, and the theme's media queries collapse it to fewer columns
-    # (never below one) as the window narrows. Streamlit columns cannot do
-    # this — they keep their count and just squeeze.
-    cells = "".join(
-        _preview_panel(
-            camera.name,
-            readers.get(camera.name),
-            preview.stream_url(origin, camera.name),
+    # One responsive grid for every feed: the chosen column count is the
+    # desktop layout, and the theme's media queries collapse it to fewer
+    # columns (never below one) as the window narrows. Streamlit columns
+    # cannot do this — they keep their count and just squeeze. Each cell
+    # is a keyed container so its caption can poll in a fragment while
+    # the image stays put; the column count rides on the wrapper as a
+    # data attribute for the theme's selectors.
+    with st.container(key="live-grid"):
+        st.markdown(
+            f'<div class="atlas-live-grid" data-columns="{columns_per_row}"></div>',
+            unsafe_allow_html=True,
         )
-        for camera in cameras
-    )
-    st.markdown(
-        f'<div class="atlas-live-grid" data-columns="{columns_per_row}">{cells}</div>',
-        unsafe_allow_html=True,
-    )
+        for camera in cameras:
+            with st.container(key=f"live-cell-{camera.name}"):
+                reader = readers.get(camera.name)
+
+                @st.fragment(run_every=REFRESH_SECONDS)
+                def _head(name: str = camera.name, current: Any = reader) -> None:
+                    st.markdown(_preview_head(name, current), unsafe_allow_html=True)
+
+                _head()
+                st.markdown(
+                    _preview_image(
+                        camera.name, preview.stream_url(origin, camera.name)
+                    ),
+                    unsafe_allow_html=True,
+                )
 
     st.markdown(
         '<div class="atlas-info-card">'

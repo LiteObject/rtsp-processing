@@ -164,6 +164,8 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     # leaving the page releases the streams via the hub's idle reaper.
     assert "Live per row:" not in markdown
     assert not at.toggle
+    # The grid marker carries the column choice for the theme; the feeds
+    # themselves are keyed containers so each caption can poll.
     assert "atlas-live-grid" in markdown
     assert 'data-columns="2"' in markdown
 

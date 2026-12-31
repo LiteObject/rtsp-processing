@@ -153,6 +153,10 @@ This release covers Phases 0–5 of the improvement plan.
   "sent" total.
 - Event tables show a gate rejection's reason (`YOLO · outside_roi`) instead of
   only the detector name, so ROI drops are visible without opening the payload.
+- Live page status captions now refresh every two seconds, so after
+  **Refresh** restarts the streams the name, status icon, and frame count
+  above each feed catch up with the reconnected cameras instead of staying
+  frozen at "Waiting for frames · 0 frames".
 
 ### Removed
 

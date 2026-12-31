@@ -256,17 +256,30 @@ _CSS = """
   [class*="st-key-capture-tile-"] [data-testid="stImage"] { cursor: zoom-in; }
   [class*="st-key-capture-tile-"] [data-testid="stElementToolbar"] { display: none; }
 
-  /* Live page: one responsive grid for every feed. The data-columns
-     attribute carries the user's desktop choice; the media queries below
-     collapse it as the window narrows so a feed never gets squeezed below
-     a readable width. Streamlit columns cannot wrap, hence plain CSS. */
-  .atlas-live-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Live page: one responsive grid for every feed. The feeds are keyed
+     containers (so each caption can poll in a fragment without touching
+     its image); the keyed grid block itself becomes a wrapping flex row
+     whose items are the per-cell border wrappers. The marker div's
+     data-columns attribute carries the user's desktop choice (reached
+     with :has(), since keyed containers take no attributes), and the
+     media queries below collapse it as the window narrows so a feed
+     never gets squeezed below a readable width. Streamlit columns
+     cannot wrap, hence plain CSS. */
+  [class*="st-key-live-grid"] {
+    flex-direction: row;
+    flex-wrap: wrap;
     gap: 1rem;
   }
-  .atlas-live-grid[data-columns="1"] { grid-template-columns: minmax(0, 1fr); }
-  .atlas-live-grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [class*="st-key-live-grid"] > [data-testid="stVerticalBlockBorderWrapper"] {
+    flex: 1 1 calc(50% - 0.5rem);
+    min-width: 0;
+  }
+  [class*="st-key-live-grid"]:has(.atlas-live-grid[data-columns="1"]) > [data-testid="stVerticalBlockBorderWrapper"] {
+    flex-basis: 100%;
+  }
+  [class*="st-key-live-grid"]:has(.atlas-live-grid[data-columns="3"]) > [data-testid="stVerticalBlockBorderWrapper"] {
+    flex: 1 1 calc(33.333% - 0.667rem);
+  }
   /* Live page header (keyed container): the "Live" title and the
      "N in a row" radio stack in the left column (the radio's own label is
      collapsed), and the refresh button sits at its natural width on the
@@ -285,7 +298,14 @@ _CSS = """
     display: flex;
     justify-content: flex-end;
   }
-  .atlas-live-cell { margin: 0; min-width: 0; }
+  /* Each feed cell is a keyed container: the caption fragment and the
+     image stack inside it. The keyed block is the vertical block itself,
+     nested in its border wrapper, so the column direction is set on it
+     directly. */
+  [class*="st-key-live-cell-"] {
+    flex-direction: column;
+    min-width: 0;
+  }
   /* MJPEG previews keep the camera's 16:9 shape at every width instead of
      stretching to a fixed minimum height. */
   .rtsp-preview {
@@ -397,10 +417,15 @@ _CSS = """
   /* Live grid breakpoints: the user's column choice is the wide-screen
      layout; narrower windows step down so feeds stay readable. */
   @media (max-width: 1100px) {
-    .atlas-live-grid[data-columns="3"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    [class*="st-key-live-grid"]:has(.atlas-live-grid[data-columns="3"]) > [data-testid="stVerticalBlockBorderWrapper"] {
+      flex: 1 1 calc(50% - 0.5rem);
+    }
   }
   @media (max-width: 760px) {
-    .atlas-live-grid { grid-template-columns: minmax(0, 1fr); }
+    [class*="st-key-live-grid"]:has(.atlas-live-grid[data-columns="3"]) > [data-testid="stVerticalBlockBorderWrapper"],
+    [class*="st-key-live-grid"] > [data-testid="stVerticalBlockBorderWrapper"] {
+      flex-basis: 100%;
+    }
     .atlas-pipe { flex-direction: column; }
     .atlas-link {
       flex: 0 0 14px;
