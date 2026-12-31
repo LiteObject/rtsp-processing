@@ -14,10 +14,13 @@ from src.image_analysis import AnalysisStatus, analyze_image_async
 class FakeLLM:
     """Minimal stand-in for a LangChain chat model."""
 
-    def __init__(self, content=None, error=None, delay=0.0):
+    def __init__(self, content=None, error=None, delay=0.0,
+                 finish_reason=None, additional_kwargs=None):
         self.content = content
         self.error = error
         self.delay = delay
+        self.finish_reason = finish_reason
+        self.additional_kwargs = additional_kwargs or {}
         self.calls = 0
         self.messages = None
 
@@ -28,7 +31,13 @@ class FakeLLM:
             await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
-        return SimpleNamespace(content=self.content)
+        return SimpleNamespace(
+            content=self.content,
+            response_metadata={"finish_reason": self.finish_reason}
+            if self.finish_reason else {},
+            additional_kwargs=self.additional_kwargs,
+            usage_metadata={"input_tokens": 10, "output_tokens": 20},
+        )
 
 
 @pytest.fixture
@@ -222,6 +231,88 @@ async def test_long_announcement_is_truncated_for_tts(configured, image_file, mo
     assert result["status"] == AnalysisStatus.PERSON.value
     assert len(result["announcement"]) <= 20
     assert "..." not in result["announcement"]
+
+
+def test_content_text_handles_structured_and_reasoning_parts():
+    structured = SimpleNamespace(content=[
+        {"type": "reasoning", "text": "hidden chain"},
+        {"type": "text", "content": '{"person_present": false}'},
+        {"type": "text", "text": "tail"},
+    ])
+    assert image_analysis._content_text(structured) == (
+        '{"person_present": false}\ntail')
+
+
+def test_effective_max_tokens_muse_floor_and_escalation(configured):
+    monkeypatch_floor = Config.MUSE_MIN_MAX_TOKENS
+    assert monkeypatch_floor >= 256
+    assert image_analysis._effective_max_tokens("muse", 200, 0) == (
+        monkeypatch_floor)
+    assert image_analysis._effective_max_tokens("muse", 200, 1) == (
+        monkeypatch_floor * 2)
+    assert image_analysis._effective_max_tokens("openai", 200, 0) == 200
+    assert image_analysis._effective_max_tokens("openai", 200, 1) == 400
+
+
+@pytest.mark.anyio
+async def test_muse_empty_then_success_escalates_tokens(
+        configured, image_file, monkeypatch):
+    budgets: list[int] = []
+    good = FakeLLM(content=json.dumps({
+        "person_present": False,
+        "announcement": "No person is visible.",
+        "description": "An empty street.",
+    }))
+    empty = FakeLLM(content="", finish_reason="length")
+    sequence = [empty, good]
+
+    def fake_get_llm(provider, **kwargs):
+        budgets.append(int(kwargs.get("max_tokens") or 0))
+        return sequence.pop(0) if len(sequence) > 1 else good
+
+    monkeypatch.setattr(image_analysis, "get_llm", fake_get_llm)
+    monkeypatch.setattr(Config, "MAX_RETRIES", 3)
+
+    result = await analyze_image_async(
+        image_file, provider="muse", max_tokens=200, fallback_provider="none")
+
+    assert result["status"] == AnalysisStatus.NO_PERSON.value
+    assert budgets[0] == Config.MUSE_MIN_MAX_TOKENS
+    assert budgets[1] == Config.MUSE_MIN_MAX_TOKENS * 2
+
+
+@pytest.mark.anyio
+async def test_length_diagnostics_name_finish_reason(
+        configured, image_file, monkeypatch, caplog):
+    _use_llm(monkeypatch, FakeLLM(content="", finish_reason="length"))
+    monkeypatch.setattr(Config, "MAX_RETRIES", 1)
+
+    result = await analyze_image_async(
+        image_file, provider="muse", max_tokens=200, fallback_provider="none")
+
+    assert result["status"] == AnalysisStatus.ERROR.value
+    assert "finish_reason=length" in result["description"]
+    assert "empty response" not in caplog.text or "length" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_reasoning_content_json_is_last_resort_only(
+        configured, image_file, monkeypatch):
+    image_analysis._BREAKERS.clear()
+    monkeypatch.setattr(Config, "MAX_RETRIES", 1)
+    payload = json.dumps({
+        "person_present": True,
+        "announcement": "A person is visible.",
+        "description": "A person stands by the door.",
+    })
+    _use_llm(monkeypatch, FakeLLM(
+        content="", additional_kwargs={"reasoning_content": payload}))
+    monkeypatch.setattr(Config, "MAX_RETRIES", 1)
+
+    result = await analyze_image_async(
+        image_file, provider="muse", fallback_provider="none")
+
+    assert result["status"] == AnalysisStatus.PERSON.value
 
 
 @pytest.mark.anyio

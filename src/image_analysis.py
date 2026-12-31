@@ -249,7 +249,12 @@ def get_prompt_from_schema(schema: type) -> str:
 
 
 def _content_text(response: Any) -> str:
-    """Flatten a LangChain message content value into plain text."""
+    """Flatten a LangChain message content value into plain text.
+
+    Handles string content and structured parts carrying ``text`` or
+    ``content`` entries. Reasoning-typed parts are skipped: the visible
+    answer is the only text that may be treated as the model's reply.
+    """
     content = getattr(response, "content", response)
     if isinstance(content, str):
         return content.strip()
@@ -258,10 +263,80 @@ def _content_text(response: Any) -> str:
         for item in content:
             if isinstance(item, str):
                 parts.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
+            elif isinstance(item, dict):
+                part_type = str(item.get("type") or "").casefold()
+                if "reason" in part_type or "think" in part_type:
+                    continue
+                for key in ("text", "content"):
+                    value = item.get(key)
+                    if isinstance(value, str):
+                        parts.append(value)
+                        break
         return "\n".join(parts).strip()
     return str(content).strip()
+
+
+def _response_finish_reason(response: Any) -> str:
+    """Best-effort finish_reason from LangChain response metadata."""
+    metadata = getattr(response, "response_metadata", None) or {}
+    if isinstance(metadata, dict) and metadata.get("finish_reason"):
+        return str(metadata["finish_reason"])
+    kwargs = getattr(response, "additional_kwargs", None) or {}
+    if isinstance(kwargs, dict) and kwargs.get("finish_reason"):
+        return str(kwargs["finish_reason"])
+    return ""
+
+
+def _content_part_types(response: Any) -> list[str]:
+    """Summarize content part types for empty-response diagnostics."""
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return ["str"] if content else []
+    if isinstance(content, list):
+        labels: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                labels.append(str(item.get("type") or "dict"))
+            else:
+                labels.append(type(item).__name__)
+        return labels
+    return [type(content).__name__]
+
+
+def _log_empty_response(provider: str, response: Any, attempt: int,
+                        total: int, max_tokens: int) -> str:
+    """Log secrets-free diagnostics for an empty/length-truncated reply."""
+    finish = _response_finish_reason(response)
+    usage = getattr(response, "usage_metadata", None) or {}
+    kwargs = getattr(response, "additional_kwargs", None) or {}
+    detail = (
+        f"finish_reason={finish or 'unknown'} parts={_content_part_types(response)} "
+        f"additional_kwargs={sorted(kwargs) if isinstance(kwargs, dict) else []} "
+        f"usage={usage} max_tokens={max_tokens}")
+    if finish == "length":
+        message = (
+            f"LLM response truncated (finish_reason=length) from {provider}: "
+            f"token budget exhausted before visible content")
+    else:
+        message = f"empty response from LLM from {provider}"
+    logging.warning("%s (attempt %d/%d): %s", message, attempt, total, detail)
+    return message
+
+
+def _effective_max_tokens(provider: str, requested: int,
+                          attempt: int) -> int:
+    """Token budget for one attempt, with a Muse floor and escalation.
+
+    Muse reasoning tokens count against max_tokens, so the configured
+    200-token vision cap returns empty content. Later attempts double
+    the budget instead of repeating an identical call that cannot succeed.
+    """
+    budget = max(1, int(requested or 0) or int(Config.VISION_MAX_TOKENS))
+    if provider == "muse":
+        budget = max(budget, int(Config.MUSE_MIN_MAX_TOKENS))
+    if attempt > 0:
+        budget *= 2 ** attempt
+    return budget
 
 
 def _vision_detail(provider: str, detail: Optional[str]) -> Optional[str]:
@@ -309,14 +384,17 @@ async def _call_provider(
         logging.error(message)
         return _error_result(message, provider, resolved_model)
 
-    try:
-        llm = get_llm(
+    def _build_llm(budget: int):
+        return get_llm(
             provider,
             openai_api_key=openai_api_key,
             model=resolved_model,
             temperature=temperature,
-            max_tokens=max_tokens,
+            max_tokens=budget,
         )
+
+    try:
+        llm = _build_llm(_effective_max_tokens(provider, max_tokens, 0))
     except ValueError as exc:
         return _error_result(str(exc), provider, resolved_model)
 
@@ -341,10 +419,20 @@ async def _call_provider(
             content = _content_text(response)
 
             if not content:
-                last_error = "empty response from LLM"
-                logging.warning("%s from %s (attempt %d/%d)", last_error,
-                                provider, attempt + 1, Config.MAX_RETRIES)
-            else:
+                # Last resort only: a reasoning_content that itself parses
+                # as the JSON contract is an answer, not prose to guess at.
+                kwargs = getattr(response, "additional_kwargs", None) or {}
+                reasoning = ""
+                if isinstance(kwargs, dict):
+                    reasoning = str(kwargs.get("reasoning_content") or "")
+                if reasoning and _parse_json_response(reasoning) is not None:
+                    content = reasoning
+                else:
+                    last_error = _log_empty_response(
+                        provider, response, attempt + 1,
+                        Config.MAX_RETRIES,
+                        _effective_max_tokens(provider, max_tokens, attempt))
+            if content:
                 parsed = _parse_json_response(content)
                 if parsed is not None:
                     result = _normalize_result(
@@ -377,6 +465,13 @@ async def _call_provider(
                             attempt + 1, Config.MAX_RETRIES, exc)
 
         if attempt < Config.MAX_RETRIES - 1:
+            # Rebuild with an escalated budget: identical retries cannot
+            # beat a token-budget truncation.
+            try:
+                llm = _build_llm(
+                    _effective_max_tokens(provider, max_tokens, attempt + 1))
+            except ValueError:
+                pass
             await asyncio.sleep(Config.RETRY_DELAY * (2 ** attempt))
 
     breaker.record_failure()
