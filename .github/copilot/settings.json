@@ -1,0 +1,8 @@
+{
+  "disabledMcpServers": [
+    "Atlassian",
+    "playwright",
+    "notion",
+    "supabase-mcp"
+  ]
+}

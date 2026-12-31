@@ -13,8 +13,8 @@ def test_image_to_base64_data_url_png(tmp_path):
     """
     Test the image_to_base64_data_url function.
 
-    This test creates a temporary PNG image file, converts it to a 
-    base64 data URL using the image_to_base64_data_url function, 
+    This test creates a temporary PNG image file, converts it to a
+    base64 data URL using the image_to_base64_data_url function,
     and asserts that the resulting URL starts with the correct prefix.
 
     Args:
@@ -30,8 +30,8 @@ def test_image_to_base64_data_url_jpg(tmp_path):
     """
     Test the image_to_base64_data_url function with a JPEG image.
 
-    This test creates a temporary JPEG image file, converts it to a 
-    base64 data URL using the image_to_base64_data_url function, 
+    This test creates a temporary JPEG image file, converts it to a
+    base64 data URL using the image_to_base64_data_url function,
     and asserts that the resulting URL starts with the correct prefix.
 
     Args:
@@ -47,7 +47,7 @@ def test_image_to_base64_data_url_missing():
     """
     Test the image_to_base64_data_url function for a missing file.
 
-    This test verifies that a FileNotFoundError is raised when attempting 
+    This test verifies that a FileNotFoundError is raised when attempting
     to convert a non-existent image file to a base64 data URL.
 
     Raises:
@@ -61,8 +61,8 @@ def test_get_prompt_from_schema():
     """
     Test the get_prompt_from_schema function.
 
-    This test checks that the prompt generated from the ImageAnalysisResult schema 
-    contains the expected key "person_present". It verifies that the function correctly 
+    This test checks that the prompt generated from the ImageAnalysisResult schema
+    contains the expected key "person_present". It verifies that the function correctly
     extracts relevant information from the schema.
 
     Asserts:

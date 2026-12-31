@@ -71,10 +71,18 @@ Thumbs.db
 Desktop.ini
 
 # Other
+runtime_settings.json
 *.sqlite3
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 
 # Ignore images and output
 images/
 logs/
 temp/
+events.json
+
+# Model weights (downloaded by Ultralytics at runtime)
+*.pt

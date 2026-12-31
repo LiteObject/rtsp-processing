@@ -1,0 +1,28 @@
+[theme]
+base = "light"
+primaryColor = "#185679"
+backgroundColor = "#f3f0eb"
+secondaryBackgroundColor = "#faf8f4"
+textColor = "#185679"
+linkColor = "#185679"
+borderColor = "rgba(24, 86, 121, 0.2)"
+dataframeBorderColor = "rgba(24, 86, 121, 0.2)"
+codeBackgroundColor = "#e6edf0"
+codeFont = "Consolas, \"Cascadia Mono\", \"SF Mono\", monospace"
+codeFontSize = "0.8125rem"
+font = "Bahnschrift, \"DIN Alternate\", \"Segoe UI\", \"Trebuchet MS\", sans-serif"
+headingFont = "Bahnschrift, \"DIN Alternate\", \"Segoe UI\", \"Trebuchet MS\", sans-serif"
+baseFontSize = 15
+baseRadius = "0.35rem"
+showWidgetBorder = true
+showSidebarBorder = true
+
+[theme.sidebar]
+backgroundColor = "#dce7e9"
+secondaryBackgroundColor = "#e7eeef"
+
+[client]
+toolbarMode = "minimal"
+
+[server]
+headless = true
