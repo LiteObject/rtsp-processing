@@ -151,6 +151,8 @@ async def test_run_pipeline_processes_frames_until_stopped(monkeypatch):
     monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.05)
     monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 4)
+    monkeypatch.setattr(Config, "RTSP_URL", "rtsp://camera.local/stream")
+    monkeypatch.setattr(Config, "CAMERAS", None)
 
     stop = threading.Event()
     pipeline = asyncio.create_task(app.run_pipeline(stop, run_checks=False))
@@ -215,6 +217,8 @@ async def test_run_pipeline_warns_when_frames_are_skipped(monkeypatch, caplog):
     monkeypatch.setattr(app, "RTSPStreamReader", FakeReader)
     monkeypatch.setattr(Config, "CAPTURE_INTERVAL", 0.02)
     monkeypatch.setattr(Config, "MAX_CONCURRENT_TASKS", 1)
+    monkeypatch.setattr(Config, "RTSP_URL", "rtsp://camera.local/stream")
+    monkeypatch.setattr(Config, "CAMERAS", None)
     monkeypatch.setattr(app, "SKIP_WARNING_INTERVAL", 0.0)
 
     stop = threading.Event()

@@ -218,6 +218,18 @@ def test_live_refresh_restarts_streams(dashboard_env, monkeypatch):
     """The Refresh button restarts the preview streams (not just the text)."""
     from src.dashboard import live as live_preview
 
+    monkeypatch.setattr(
+        Config,
+        "CAMERAS",
+        json.dumps(
+            [
+                {"name": "cam-front", "url": "rtsp://cameras/front"},
+                {"name": "cam-back", "url": "rtsp://cameras/back"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
     class StubReader:
         name = "stub"
 
