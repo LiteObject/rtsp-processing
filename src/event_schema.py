@@ -22,6 +22,12 @@ class EventType(str, Enum):
 
 IMAGE_PATH_FIELD = "path"
 
+# Detection statuses emitted once the vision model confirms a person. The
+# Live alert dot treats these as gate-accepted (pre-notification) alerts.
+PERSON_CONFIRMED = "person_confirmed"
+PERSON_OUTSIDE_ROI = "person_outside_roi"
+PERSON_ALERT_STATUSES = frozenset({PERSON_CONFIRMED, PERSON_OUTSIDE_ROI})
+
 # Recorded as the notification status when Settings mute the announcement.
 NOTIFICATION_MUTED = "muted"
 # Recorded when the per-camera broadcast schedule suppresses the announcement.

@@ -175,6 +175,163 @@ def test_live_page_renders_a_preview_per_camera(dashboard_env, monkeypatch):
     assert at.session_state["live_columns_per_row"] == 2
 
 
+def _live_stub_hub(monkeypatch):
+    from src.dashboard import live as live_preview
+
+    class StubReader:
+        def stats(self):
+            return {
+                "frames_read": 12,
+                "reconnects": 0,
+                "sequence": 3,
+                "connected": True,
+                "last_error": None,
+            }
+
+    class StubHub:
+        port = 8765
+
+        def __init__(self):
+            self.stopped = False
+            self.restarted = False
+
+        def ensure(self, cameras):
+            return {camera.name: StubReader() for camera in cameras}
+
+        def restart(self, cameras):
+            self.restarted = True
+            return self.ensure(cameras)
+
+        def stream_url(self, origin, name):
+            return f"{origin}/stream/{name}?key=stub-key"
+
+        def stop(self):
+            self.stopped = True
+
+    hub = StubHub()
+    monkeypatch.setattr(live_preview, "get_hub", lambda: hub)
+    return hub
+
+
+def _two_cameras(monkeypatch):
+    monkeypatch.setattr(
+        Config,
+        "CAMERAS",
+        json.dumps(
+            [
+                {"name": "cam-front", "url": "rtsp://cameras/front"},
+                {"name": "cam-back", "url": "rtsp://cameras/back"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(Config, "RTSP_URL", None)
+
+
+def _seed_alert_store(dashboard_env, *, front_age_seconds, back_age_seconds=None):
+    """Append gate-accepted detections to the seeded store at given ages."""
+    from datetime import timedelta
+
+    from src.event_store import EventStore
+
+    store = EventStore(str(dashboard_env / "events.db")).initialize()
+    try:
+        for camera, age in (("cam-front", front_age_seconds),
+                            ("cam-back", back_age_seconds)):
+            if age is None:
+                continue
+            store.append({
+                "timestamp": datetime.now() - timedelta(seconds=age),
+                "type": "detection",
+                "camera": camera,
+                "data": {"status": "person_confirmed",
+                         "description": "A person at the door."},
+            })
+    finally:
+        store.close()
+
+
+def test_person_alert_active_holds_for_fifteen_seconds():
+    from datetime import timedelta
+
+    from src.dashboard.pages import person_alert_active
+
+    now = datetime.now()
+    fresh = {"timestamp": now - timedelta(seconds=10)}
+    boundary = {"timestamp": now - timedelta(seconds=15)}
+    expired = {"timestamp": now - timedelta(seconds=16)}
+    future = {"timestamp": now + timedelta(seconds=5)}
+
+    assert person_alert_active(fresh, now=now) is True
+    assert person_alert_active(boundary, now=now) is False
+    assert person_alert_active(expired, now=now) is False
+    assert person_alert_active(future, now=now) is False
+    assert person_alert_active(None, now=now) is False
+    assert person_alert_active({"timestamp": "not-a-datetime"}, now=now) is False
+
+
+def test_latest_person_alert_is_per_camera_and_gate_accepted(dashboard_env):
+    from src.event_schema import PERSON_ALERT_STATUSES
+    from src.event_store import EventStore
+
+    _seed_alert_store(dashboard_env, front_age_seconds=5, back_age_seconds=60)
+    store = EventStore(str(dashboard_env / "events.db")).initialize()
+    try:
+        front = store.latest_person_alert(
+            camera="cam-front", statuses=PERSON_ALERT_STATUSES)
+        back = store.latest_person_alert(
+            camera="cam-back", statuses=PERSON_ALERT_STATUSES)
+        missing = store.latest_person_alert(
+            camera="cam-none", statuses=PERSON_ALERT_STATUSES)
+    finally:
+        store.close()
+
+    assert front is not None and front["camera"] == "cam-front"
+    assert back is not None and back["camera"] == "cam-back"
+    assert missing is None
+
+
+def test_live_page_shows_alert_dot_only_for_fresh_camera(
+        dashboard_env, monkeypatch):
+    _two_cameras(monkeypatch)
+    _seed_alert_store(dashboard_env, front_age_seconds=3, back_age_seconds=120)
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    markdown = "\n".join(block.value for block in at.markdown)
+    assert markdown.count('<span class="atlas-alert-dot"') == 1
+    assert "Person detected" in markdown
+    # Both feeds still render; the fresh camera's slot carries the dot.
+    assert "/stream/cam-front" in markdown
+    assert "/stream/cam-back" in markdown
+    assert 'data-alert-camera="cam-front"' in markdown
+    assert 'data-alert-camera="cam-back"' in markdown
+
+
+def test_live_alert_rerun_does_not_change_stream_urls(dashboard_env, monkeypatch):
+    """Fragment polls must never re-render the MJPEG image/src."""
+    _two_cameras(monkeypatch)
+    _seed_alert_store(dashboard_env, front_age_seconds=3)
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+    assert not at.exception
+    before = [block.value for block in at.markdown
+              if "/stream/" in block.value]
+    assert before
+
+    at.run()
+    assert not at.exception
+    after = [block.value for block in at.markdown if "/stream/" in block.value]
+    assert after == before
+    # The dot lives in its own fragment blocks, never inside an image block.
+    assert not any('<span class="atlas-alert-dot"' in block.value
+                   and "/stream/" in block.value for block in at.markdown)
+    assert any('<span class="atlas-alert-dot"' in block.value
+               for block in at.markdown)
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

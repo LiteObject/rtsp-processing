@@ -39,7 +39,11 @@ from src.dashboard.theme import (
     section_header,
     status_icon,
 )
-from src.event_schema import NOTIFICATION_MUTED, NOTIFICATION_OUTSIDE_SCHEDULE
+from src.event_schema import (
+    NOTIFICATION_MUTED,
+    NOTIFICATION_OUTSIDE_SCHEDULE,
+    PERSON_ALERT_STATUSES,
+)
 from src.event_store import EventStore
 from src.image_capture import cleanup_old_images
 from src.notification_dispatcher import NotificationDispatcher
@@ -51,6 +55,9 @@ LIVE_COLUMNS_KEY = "live_columns_per_row"
 LIVE_COLUMNS_STORAGE_KEY = "rtsp-live-columns-per-row"
 LIVE_COLUMNS_OPTIONS = (1, 2, 3)
 LIVE_COLUMNS_DEFAULT = 3
+# How long the flashing alert dot stays on after the last gate-accepted
+# (vision-confirmed) person detection for a camera.
+LIVE_ALERT_HOLD_SECONDS = 15.0
 
 
 def parse_stored_columns(value: Any) -> int:
@@ -453,16 +460,13 @@ def overview() -> None:
         st.info("The event database is not available yet, so charts are empty.")
 
 
-def _preview_panel(name: str, reader: Any, src: str) -> str:
-    """Return one camera's status and MJPEG image as a grid cell.
+def _preview_head(name: str, reader: Any) -> str:
+    """Return one camera's status caption (name, icon, frame count).
 
-    The cell is plain HTML so the Live page can lay every feed out in one
-    responsive CSS grid (see ``.atlas-live-grid`` in the theme) instead of
-    Streamlit columns, which never wrap. The name, status icon, and frame
-    count sit in a small caption line above the feed, outside the image,
-    so the camera's own timestamp overlay stays readable. The stream is
-    always embedded: the endpoint waits for frames, so the image starts
-    on its own when a camera connects or reconnects.
+    The caption sits in a small line above the feed, outside the image,
+    so the camera's own timestamp overlay stays readable. It is rendered
+    by a polling fragment (see ``live``) so it tracks reconnects and the
+    frame count without ever touching the stream itself.
     """
     stats = reader.stats() if reader is not None else {}
     connected = bool(stats.get("connected"))
@@ -477,15 +481,79 @@ def _preview_panel(name: str, reader: Any, src: str) -> str:
     if stats.get("last_error"):
         meta += f" · {stats['last_error']}"
     return (
-        '<figure class="atlas-live-cell">'
-        '<figcaption class="atlas-live-head">'
+        '<div class="atlas-live-head">'
         f'<span class="atlas-live-name">{html.escape(name)}</span>'
         f"{status_icon(state)}"
         f'<span class="atlas-live-meta">{html.escape(meta)}</span>'
-        "</figcaption>"
+        "</div>"
+    )
+
+
+def _preview_image(name: str, src: str) -> str:
+    """Return one camera's MJPEG image tag.
+
+    The stream is always embedded: the endpoint waits for frames, so the
+    image starts on its own when a camera connects or reconnects. It is
+    rendered once, outside the polling fragments, so updating the status
+    caption or the alert dot never restarts the stream.
+    """
+    return (
         f'<img class="rtsp-preview" alt="Live preview of {html.escape(name)}" '
         f'src="{html.escape(src, quote=True)}">'
-        "</figure>"
+    )
+
+
+def person_alert_active(
+    latest: Optional[dict[str, Any]],
+    *,
+    now: Optional[datetime] = None,
+    hold_seconds: float = LIVE_ALERT_HOLD_SECONDS,
+) -> bool:
+    """True while the newest gate-accepted detection is within the hold window.
+
+    ``latest`` is one event dict from ``EventStore.latest_person_alert``
+    (or ``None``). Each newer detection refreshes the window because the
+    store always returns the newest one.
+    """
+    if not latest:
+        return False
+    stamp = latest.get("timestamp")
+    if not isinstance(stamp, datetime):
+        return False
+    current = now or datetime.now()
+    try:
+        age = (current - stamp).total_seconds()
+    except TypeError:
+        return False
+    return 0 <= age < hold_seconds
+
+
+def _live_alert_store() -> Optional[EventStore]:
+    """Open the read store for alert polling without warning on the Live page."""
+    store, _error = data.open_read_store()
+    return store
+
+
+def _alert_dot_html(camera_name: str) -> str:
+    """Return the flashing alert dot for one camera, or an empty string.
+
+    Rendered in its own polling fragment, separate from the MJPEG image,
+    so updating the dot never re-renders or reloads the stream.
+    """
+    store = _live_alert_store()
+    if store is None:
+        return ""
+    try:
+        latest = store.latest_person_alert(
+            camera=camera_name, statuses=PERSON_ALERT_STATUSES)
+    except Exception:  # store unavailable mid-poll: no dot, never break Live
+        return ""
+    if not person_alert_active(latest):
+        return ""
+    return (
+        '<span class="atlas-alert-dot" role="status" '
+        'aria-label="Person detected">'
+        '<span class="atlas-alert-text">Person detected</span></span>'
     )
 
 
@@ -541,22 +609,42 @@ def live() -> None:
     readers = preview.ensure(cameras)
     _wait_for_frames(readers)
     origin = live_preview.origin_from_host(live_preview.request_host(), preview.port)
-    # One HTML grid for every feed: the chosen column count is the desktop
-    # layout, and the theme's media queries collapse it to fewer columns
-    # (never below one) as the window narrows. Streamlit columns cannot do
-    # this — they keep their count and just squeeze.
-    cells = "".join(
-        _preview_panel(
-            camera.name,
-            readers.get(camera.name),
-            preview.stream_url(origin, camera.name),
+    # One responsive grid for every feed: the column count rides on the
+    # wrapper as a data attribute for the theme's selectors, and each cell
+    # is a keyed container so its caption and alert dot can poll in
+    # fragments while the image stays put.
+    with st.container(key="live-grid"):
+        st.markdown(
+            f'<div class="atlas-live-grid" data-columns="{columns_per_row}"></div>',
+            unsafe_allow_html=True,
         )
-        for camera in cameras
-    )
-    st.markdown(
-        f'<div class="atlas-live-grid" data-columns="{columns_per_row}">{cells}</div>',
-        unsafe_allow_html=True,
-    )
+        for camera in cameras:
+            with st.container(key=f"live-cell-{camera.name}"):
+                reader = readers.get(camera.name)
+
+                @st.fragment(run_every=REFRESH_SECONDS)
+                def _head(name: str = camera.name, current: Any = reader) -> None:
+                    st.markdown(_preview_head(name, current), unsafe_allow_html=True)
+
+                _head()
+                st.markdown(
+                    _preview_image(
+                        camera.name, preview.stream_url(origin, camera.name)
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+                @st.fragment(run_every=REFRESH_SECONDS)
+                def _alert(name: str = camera.name) -> None:
+                    dot = _alert_dot_html(name)
+                    st.markdown(
+                        f'<div class="atlas-alert-slot" '
+                        f'data-alert-camera="{html.escape(name, quote=True)}">'
+                        f"{dot}</div>",
+                        unsafe_allow_html=True,
+                    )
+
+                _alert()
     components.html(
         live_columns_script(columns_per_row),
         height=0,
