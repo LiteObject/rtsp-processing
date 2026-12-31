@@ -22,6 +22,7 @@ from .config import Config
 from .event_broadcaster import broadcaster
 from .event_store import EventStore
 from .health_checks import run_health_checks
+from .instance_lock import AlreadyRunningError, SingleInstanceLock
 from .notification_dispatcher import NotificationDispatcher
 from .services import AsyncRTSPProcessingService, TokenBudget
 from .stream_reader import RTSPStreamReader
@@ -420,6 +421,25 @@ def main() -> None:
             print(f"{'OK  ' if healthy else 'FAIL'} {name}")
         sys.exit(0 if all(results.values()) else 1)
 
+    # Camera-opening launches (pipeline, --with-ui, --ui-only preview
+    # readers) share one lock: a second instance would exhaust the
+    # cameras' RTSP session limit. --discover/--health-check stay lock-free
+    # because they never open a camera stream. Acquire BEFORE any camera,
+    # config-summary, or dashboard work.
+    try:
+        lock = SingleInstanceLock().acquire()
+    except AlreadyRunningError as exc:
+        print(str(exc), file=sys.stderr)
+        LOGGER.error(str(exc))
+        sys.exit(2)
+    try:
+        _run_locked(args)
+    finally:
+        lock.release()
+
+
+def _run_locked(args: argparse.Namespace) -> None:
+    """Run a camera-opening mode while the single-instance lock is held."""
     if args.ui:
         LOGGER.info("Launching UI dashboard only (no background processing)...")
         launch_dashboard()
