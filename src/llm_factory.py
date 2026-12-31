@@ -32,6 +32,7 @@ class LLMProvider(Enum):
     OLLAMA = "ollama"
     OPENAI = "openai"
     DEEPSEEK = "deepseek"
+    MUSE = "muse"
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,13 @@ PROVIDERS: dict[str, ProviderSpec] = {
         default_model="deepseek-flash",
         vision_models=("deepseek-flash*", "deepseek-v4-flash*", "deepseek-vl*"),
         base_url="https://api.deepseek.com",
+    ),
+    "muse": ProviderSpec(
+        name="muse",
+        key_env="MUSE_API_KEY",
+        default_model="muse-ember-1.1",
+        vision_models=("muse-ember*", "muse*"),
+        base_url="https://api.meta.ai",
     ),
     "ollama": ProviderSpec(
         name="ollama",
@@ -94,6 +102,8 @@ def resolve_model(provider: str, model: Optional[str] = None) -> str:
         return model
     if provider == "deepseek":
         return Config.DEEPSEEK_MODEL or spec.default_model
+    if provider == "muse":
+        return Config.MUSE_MODEL or spec.default_model
     if provider == "ollama":
         return Config.OLLAMA_MODEL or spec.default_model
     return Config.OPENAI_MODEL or spec.default_model
@@ -130,10 +140,10 @@ def get_llm(provider: str = "ollama", openai_api_key: str | None = None, **kwarg
     Factory method to return a LangChain LLM object for image processing.
 
     Args:
-        provider (str or LLMProvider): 'openai', 'deepseek', or 'ollama'.
+        provider (str or LLMProvider): 'openai', 'deepseek', 'muse', or 'ollama'.
         openai_api_key (str): OpenAI key override; otherwise read from env.
         kwargs: ``model``, ``temperature``, ``max_tokens``, ``deepseek_api_key``,
-            ``base_url``.
+            ``muse_api_key``, ``api_key``, ``base_url``.
 
     Returns:
         LangChain LLM object (ChatOllama or ChatOpenAI)
@@ -180,6 +190,32 @@ def get_llm(provider: str = "ollama", openai_api_key: str | None = None, **kwarg
             base_url=kwargs.get("base_url") or Config.DEEPSEEK_BASE_URL,
             temperature=temperature if Config.DEEPSEEK_THINKING != "enabled" else None,
             extra_body=extra_body,
+        )
+
+    if provider == "muse":
+        api_key = _resolve_key(
+            spec, kwargs.get("muse_api_key") or kwargs.get("api_key"))
+        if not api_key:
+            raise ValueError(
+                "Muse API key must be provided for the muse provider.")
+        # Meta serves OpenAI-compatible routes only under /v1 (probed: unversioned
+        # paths 404, /v1/* returns an auth error), so normalize a bare host.
+        muse_base = (kwargs.get("base_url") or Config.MUSE_BASE_URL).rstrip("/")
+        if not muse_base.endswith("/v1"):
+            muse_base = f"{muse_base}/v1"
+        if max_tokens:
+            return _chat_openai(
+                model=model,
+                api_key=SecretStr(api_key),
+                base_url=muse_base,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        return _chat_openai(
+            model=model,
+            api_key=SecretStr(api_key),
+            base_url=muse_base,
+            temperature=temperature,
         )
 
     api_key = _resolve_key(spec, openai_api_key)

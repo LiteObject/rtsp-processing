@@ -179,6 +179,26 @@ def test_deepseek_provider_requires_its_own_key(configured, monkeypatch):
     assert Config.validation_errors() == []
 
 
+def test_muse_provider_requires_its_own_key(configured, monkeypatch):
+    monkeypatch.setattr(Config, "VISION_PROVIDER", "muse")
+    monkeypatch.setattr(Config, "MUSE_API_KEY", None)
+    monkeypatch.setattr(Config, "MUSE_MODEL", "muse-ember-1.1")
+    assert any("MUSE_API_KEY is required" in e
+               for e in Config.validation_errors())
+
+    monkeypatch.setattr(Config, "MUSE_API_KEY", "test-muse-key")
+    assert Config.validation_errors() == []
+    assert Config.vision_model_for("muse") == "muse-ember-1.1"
+
+
+def test_muse_as_fallback_requires_key(configured, monkeypatch):
+    monkeypatch.setattr(Config, "VISION_FALLBACK_PROVIDER", "muse")
+    monkeypatch.setattr(Config, "MUSE_API_KEY", None)
+    monkeypatch.setattr(Config, "MUSE_MODEL", "muse-ember-1.1")
+    assert any("MUSE_API_KEY is required" in e
+               for e in Config.validation_errors())
+
+
 def test_text_only_model_is_rejected_for_vision(configured, monkeypatch):
     monkeypatch.setattr(Config, "VISION_PROVIDER", "deepseek")
     monkeypatch.setattr(Config, "DEEPSEEK_API_KEY", "sk-deepseek")

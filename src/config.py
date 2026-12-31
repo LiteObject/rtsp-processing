@@ -217,6 +217,13 @@ class Config:
     DEEPSEEK_REASONING_EFFORT = _env_str(
         "DEEPSEEK_REASONING_EFFORT", "low").lower()
     DEEPSEEK_IMAGE_DETAIL = _env_str("DEEPSEEK_IMAGE_DETAIL", "low").lower()
+
+    # Muse (Meta) vision settings; OpenAI-compatible chat completions.
+    MUSE_API_KEY = _env_optional_str("MUSE_API_KEY")
+    MUSE_MODEL = _env_str("MUSE_MODEL", "muse-ember-1.1")
+    MUSE_BASE_URL = _env_str(
+        "MUSE_BASE_URL", "https://api.meta.ai").rstrip("/")
+    MUSE_IMAGE_DETAIL = _env_str("MUSE_IMAGE_DETAIL", "low").lower()
     VISION_MAX_TOKENS = _env_int("VISION_MAX_TOKENS", 200)
     DESCRIPTION_MAX_CHARS = _env_int("DESCRIPTION_MAX_CHARS", 120)
 
@@ -306,6 +313,8 @@ class Config:
         """Return the configured model for a provider role."""
         if provider == "deepseek":
             return cls.DEEPSEEK_MODEL
+        if provider == "muse":
+            return cls.MUSE_MODEL
         if provider == "ollama":
             return cls.OLLAMA_MODEL
         return cls.OPENAI_MODEL
@@ -369,7 +378,7 @@ class Config:
             errors.append(
                 "LLM_PROVIDER and VISION_PROVIDER disagree; VISION_PROVIDER is authoritative, remove LLM_PROVIDER")
 
-        valid_providers = {"openai", "ollama", "deepseek"}
+        valid_providers = {"openai", "ollama", "deepseek", "muse"}
         roles = [("VISION_PROVIDER", cls.VISION_PROVIDER)]
         if cls.VISION_FALLBACK_PROVIDER not in {"none", ""}:
             roles.append(
@@ -378,13 +387,16 @@ class Config:
             provider = (provider or "").strip().lower()
             if provider not in valid_providers:
                 errors.append(
-                    f"{role} must be one of: openai, ollama, deepseek")
+                    f"{role} must be one of: openai, ollama, deepseek, muse")
                 continue
             if provider == "openai" and not cls.OPENAI_API_KEY:
                 errors.append(f"OPENAI_API_KEY is required when {role}=openai")
             elif provider == "deepseek" and not cls.DEEPSEEK_API_KEY:
                 errors.append(
                     f"DEEPSEEK_API_KEY is required when {role}=deepseek")
+            elif provider == "muse" and not cls.MUSE_API_KEY:
+                errors.append(
+                    f"MUSE_API_KEY is required when {role}=muse")
             elif provider == "ollama" and not cls.OLLAMA_HOST:
                 errors.append(f"OLLAMA_HOST must be set when {role}=ollama")
 
@@ -397,15 +409,18 @@ class Config:
                 errors.append(
                     f"{role}={provider} uses model {model or 'default'!r}, which is not configured for vision")
 
-        if cls.VISION_FALLBACK_PROVIDER not in {"none", "openai", "ollama", "deepseek"}:
+        if cls.VISION_FALLBACK_PROVIDER not in {"none", "openai", "ollama", "deepseek", "muse"}:
             errors.append(
-                "VISION_FALLBACK_PROVIDER must be one of: openai, ollama, deepseek, none")
+                "VISION_FALLBACK_PROVIDER must be one of: openai, ollama, deepseek, muse, none")
 
         if cls.DEEPSEEK_THINKING not in {"disabled", "enabled"}:
             errors.append("DEEPSEEK_THINKING must be disabled or enabled")
         if cls.DEEPSEEK_IMAGE_DETAIL not in {"low", "high", "original", "auto"}:
             errors.append(
                 "DEEPSEEK_IMAGE_DETAIL must be low, high, original, or auto")
+        if cls.MUSE_IMAGE_DETAIL not in {"low", "high", "original", "auto"}:
+            errors.append(
+                "MUSE_IMAGE_DETAIL must be low, high, original, or auto")
         if not 16 <= cls.DESCRIPTION_MAX_CHARS <= 500:
             errors.append("DESCRIPTION_MAX_CHARS must be between 16 and 500")
         if cls.VISION_MAX_TOKENS <= 0:
