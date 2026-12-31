@@ -305,7 +305,50 @@ _CSS = """
   [class*="st-key-live-cell-"] {
     flex-direction: column;
     min-width: 0;
+  /* Person-alert dot overlaid on the feed corner. The dot is rendered by
+     a polling fragment inside the cell container, after the image block,
+     so CSS anchors it to the cell's top-right (over the image) while the
+     fragment never re-renders the MJPEG image itself. ~1Hz pulse;
+     reduced motion gets a solid dot. The text label means state is never
+     conveyed by color alone. */
+  .atlas-alert-slot { position: relative; height: 0; margin: 0; }
+  .atlas-alert-dot {
+    position: absolute;
+    /* The slot sits directly after the image block, so a negative top
+       lifts the dot onto the image's top-right corner. */
+    bottom: 0.5rem;
+    right: 0.5rem;
+    z-index: 2;
+    transform: translateY(100%);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(13, 27, 34, 0.82);
+    color: #fff;
+    font: 600 11px/1.2 var(--atlas-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    pointer-events: none;
   }
+  .atlas-alert-dot::before {
+    content: "";
+    width: 0.6rem;
+    height: 0.6rem;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: #e5484d;
+    animation: atlas-alert-pulse 1s ease-in-out infinite;
+  }
+  @keyframes atlas-alert-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .atlas-alert-dot::before { animation: none; }
+  }
+  [class*="st-key-live-cell-"] { position: relative; }
   /* MJPEG previews keep the camera's 16:9 shape at every width instead of
      stretching to a fixed minimum height. */
   .rtsp-preview {
