@@ -386,13 +386,15 @@ class AsyncRTSPProcessingService:
             output_tokens=result.get("output_tokens"),
         )
 
-    # One dot-only animal event per camera+label per interval: safely
-    # under the dashboard's 15s hold, so a stationary animal keeps the
-    # dot fresh without an event per processed frame.
+    # One dot-only animal event per camera per interval: safely under
+    # the dashboard's 15s hold, so a stationary animal keeps the dot
+    # fresh without an event per processed frame. Species are collapsed
+    # to generic "animal" (YOLO often mislabels the species entirely);
+    # the raw detected label is kept only under raw_subject for debugging.
     ANIMAL_EVENT_INTERVAL_SECONDS = 5.0
 
     def _maybe_emit_animal(self, subjects, frame_shape, frame_id) -> None:
-        """Emit throttled dot-only events for gate-accepted animals.
+        """Emit a throttled dot-only event for gate-accepted animals.
 
         No image is saved, the vision analyzer is never called, and the
         notification dispatcher is never touched.
@@ -403,20 +405,20 @@ class AsyncRTSPProcessingService:
         if not decision.passed:
             return
         now = time.monotonic()
-        for label in sorted({s.label for s in animals}):
-            last = self._animal_event_at.get(label)
-            if last is not None and now - last < self.ANIMAL_EVENT_INTERVAL_SECONDS:
-                continue
-            self._animal_event_at[label] = now
-            self._emit(
-                EventType.DETECTION,
-                {
-                    "status": ANIMAL_SUBJECT,
-                    "subject": label,
-                    "method": "yolo",
-                },
-                frame_id,
-            )
+        last = self._animal_event_at.get("animal")
+        if last is not None and now - last < self.ANIMAL_EVENT_INTERVAL_SECONDS:
+            return
+        self._animal_event_at["animal"] = now
+        self._emit(
+            EventType.DETECTION,
+            {
+                "status": ANIMAL_SUBJECT,
+                "subject": "animal",
+                "raw_subject": sorted({s.label for s in animals})[0],
+                "method": "yolo",
+            },
+            frame_id,
+        )
 
     def _refresh_roi_policy(self) -> None:
         """Apply dashboard ROI edits without a restart.

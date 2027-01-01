@@ -322,8 +322,9 @@ class EventStore:
 
         A fresh person (vision-confirmed) takes precedence over an animal
         when both are within reach; otherwise the newest of the two kinds
-        wins. The returned event gains a ``subject_label`` ("person" or
-        the animal name) for the dot text.
+        wins. The returned event gains a ``subject_label``: "person" for
+        people, generic "animal" for every animal_subject event (the raw
+        YOLO species stays in the payload as raw_subject for debugging).
         """
         person = (self.latest_person_alert(camera=camera,
                                            statuses=person_statuses)
@@ -347,11 +348,15 @@ class EventStore:
         if chosen is None:
             return None
         payload = chosen.get("data") or {}
+        is_person = bool(
+            person_statuses and payload.get("status") in person_statuses)
         subject = str(payload.get("subject") or "").strip().casefold()
-        if not subject:
-            subject = "person" if (
-                person_statuses and payload.get("status") in person_statuses
-            ) else "animal"
+        if not is_person:
+            # Collapse every animal species: older events carrying a raw
+            # species (dog/cat/...) in subject still display as generic.
+            subject = "animal"
+        elif not subject or subject != "person":
+            subject = "person"
         chosen = dict(chosen)
         chosen["subject_label"] = subject
         return chosen
