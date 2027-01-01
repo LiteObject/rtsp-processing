@@ -536,11 +536,15 @@ def _live_alert_store() -> Optional[EventStore]:
 
 
 def _alert_text(latest: Optional[dict[str, Any]]) -> str:
-    """Dot text for a subject alert ("Person detected" / "Dog detected")."""
+    """Dot text for a subject alert ("Person detected" / "Animal detected").
+
+    Animal species are deliberately collapsed: YOLO frequently mislabels
+    the species, so the dot only ever claims a generic animal.
+    """
     subject = str((latest or {}).get("subject_label") or "").strip()
     if not subject or subject.casefold() == "person":
         return "Person detected"
-    return f"{subject[:1].upper()}{subject[1:].casefold()} detected"
+    return "Animal detected"
 
 
 def _alert_dot_html(camera_name: str) -> str:
