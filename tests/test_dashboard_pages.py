@@ -338,8 +338,57 @@ def test_live_page_shows_animal_dot_text(dashboard_env, monkeypatch):
     assert not at.exception
     markdown = "\n".join(block.value for block in at.markdown)
     assert '<span class="atlas-alert-dot"' in markdown
-    assert "Dog detected" in markdown
-    assert 'aria-label="Dog detected"' in markdown
+    assert "Animal detected" in markdown
+    assert 'aria-label="Animal detected"' in markdown
+    assert "Dog detected" not in markdown
+
+
+def test_live_page_collapses_every_species_to_animal(dashboard_env, monkeypatch):
+    from src.dashboard.pages import _alert_text
+
+    for species in ("cat", "dog", "horse", "elephant", "bird", "bear",
+                    "zebra", "giraffe", "cow", "sheep"):
+        assert _alert_text({"subject_label": species}) == "Animal detected"
+    assert _alert_text({"subject_label": "person"}) == "Person detected"
+    assert _alert_text(None) == "Person detected"
+
+
+def test_live_page_animal_species_collapse_end_to_end(dashboard_env, monkeypatch):
+    _two_cameras(monkeypatch)
+    _seed_animal_alert(dashboard_env, subject="elephant")
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    markdown = "\n".join(block.value for block in at.markdown)
+    assert 'aria-label="Animal detected"' in markdown
+    assert "Elephant detected" not in markdown
+
+
+def test_live_page_no_person_event_never_dots(dashboard_env, monkeypatch):
+    from datetime import timedelta
+
+    from src.event_store import EventStore
+
+    _two_cameras(monkeypatch)
+    store = EventStore(str(dashboard_env / "events.db")).initialize()
+    try:
+        store.append({
+            "timestamp": datetime.now() - timedelta(seconds=3),
+            "type": "detection",
+            "camera": "cam-front",
+            "data": {"status": "no_person", "reason": "no_person"},
+        })
+    finally:
+        store.close()
+    _live_stub_hub(monkeypatch)
+
+    at = _run_page("live", dashboard_env)
+
+    assert not at.exception
+    markdown = "\n".join(block.value for block in at.markdown)
+    assert '<span class="atlas-alert-dot"' not in markdown
 
 
 def test_live_page_animal_dot_expires_after_hold(dashboard_env, monkeypatch):
@@ -379,7 +428,8 @@ def test_latest_subject_alert_labels_and_person_precedence(dashboard_env):
     # the dashboard helper still prefers a fresh person (tested via page).
     assert subject is not None
     assert animal_only is not None
-    assert animal_only["subject_label"] == "dog"
+    # Legacy events stored species in subject; the query collapses them.
+    assert animal_only["subject_label"] == "animal"
 
 
 def test_live_alert_rerun_does_not_change_stream_urls(dashboard_env, monkeypatch):

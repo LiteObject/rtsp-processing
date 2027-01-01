@@ -188,7 +188,8 @@ async def test_animal_only_frame_is_dot_only_no_llm_no_notify_no_image(
     assert not _events_of(recorder, "image")
     assert not _events_of(recorder, "analysis")
     animals = _events_of(recorder, "detection", "animal_subject")
-    assert animals and animals[-1]["subject"] == "dog"
+    assert animals and animals[-1]["subject"] == "animal"
+    assert animals[-1]["raw_subject"] == "dog"
     assert animals[-1]["method"] == "yolo"
 
 
@@ -249,6 +250,29 @@ async def test_animal_persistence_and_event_throttle(configured, monkeypatch):
     await processing.process_frame_async(frame)
     await processing.process_frame_async(frame)
     assert len(_events_of(recorder, "detection", "animal_subject")) == 1
+
+
+@pytest.mark.anyio
+async def test_animal_throttle_is_generic_across_species(
+        configured, monkeypatch):
+    from src.computer_vision import LabeledBox
+
+    recorder = RecordingBroadcaster()
+    processing = services.AsyncRTSPProcessingService(
+        dispatcher=RecordingDispatcher(), event_sink=recorder)
+    labels = iter(["cat", "dog", "elephant", "horse"])
+    monkeypatch.setattr(
+        processing, "_detector",
+        lambda *a, **k: [LabeledBox(
+            box=(10, 60, 30, 90), label=next(labels))])
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    for _ in labels:
+        await processing.process_frame_async(frame)
+
+    animals = _events_of(recorder, "detection", "animal_subject")
+    assert len(animals) == 1
+    assert animals[0]["subject"] == "animal"
 
 
 @pytest.mark.anyio
